@@ -419,8 +419,7 @@ export default function CalendarView({ role, ownerPropertyId }) {
                         const label = isBlock
                           ? `${eventKindLabels.block} · ${propertyLabel}`
                           : `${propertyLabel}${v.guestName ? ` · ${v.guestName}` : ''}`
-                        const isLodgify = v.source === 'lodgify'
-                        const barClasses = `${isBlock ? 'bg-rose-700 text-white' : getPropertyBarClasses(v.propertyId)} ${isLodgify ? 'ring-1 ring-inset ring-white/70 border-dashed' : ''}`
+                        const barClasses = isBlock ? 'bg-rose-700 text-white' : getPropertyBarClasses(v.propertyId)
                         return (
                           <button
                             key={bar.id}
@@ -431,7 +430,6 @@ export default function CalendarView({ role, ownerPropertyId }) {
                             title={`${label}${v.notes ? ` · ${v.notes}` : ''} (${v.startDate} ${isOwnerView ? 'to' : 'a'} ${v.endDate})`}
                           >
                             {bar.isStart && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-300 ring-1 ring-black/30" />}
-                            {isLodgify && <span className="shrink-0 rounded bg-white/25 px-1 text-[8px] font-bold uppercase">L</span>}
                             <span className="flex-1 truncate">{label}</span>
                             {bar.isEnd && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400 ring-1 ring-black/30" />}
                           </button>
@@ -473,11 +471,6 @@ export default function CalendarView({ role, ownerPropertyId }) {
                           </div>
                         )}
                       </div>
-                      <p className="mb-1">
-                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${v.source === 'lodgify' ? 'bg-sky-500/30 text-sky-200' : 'bg-slate-500/30 text-slate-200'}`}>
-                          {v.source === 'lodgify' ? 'Lodgify (sincronizado)' : (isOwnerView ? 'Manual' : 'Entrada manual')}
-                        </span>
-                      </p>
                       <p>{typeLabel}{v.guestName ? ` — ${v.guestName}` : ''}</p>
                       <p className="opacity-80">{v.startDate} {isOwnerView ? 'to' : 'a'} {v.endDate}</p>
                       {v.notes && <p className="opacity-80 mt-1">{v.notes}</p>}
