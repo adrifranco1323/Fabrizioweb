@@ -8,6 +8,7 @@ import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas-pro'
 import { getCostaRicaDate, getCostaRicaMonthStart } from '../utils/formValues'
 import HouseSelectionNotice from './HouseSelectionNotice'
+import { getAuditChanges, getAuditLogs, recordAudit } from '../utils/auditLog'
 import { 
   Building2, ArrowDownLeft, ArrowUpRight, Wallet, 
   FileText, ExternalLink, Edit2, Trash2, X, Check, Printer, Upload, Calendar, Receipt, ArrowUp, ArrowDown, ArrowUpDown, ChevronDown
@@ -51,6 +52,7 @@ export default function Statements({ role }) {
 
   // Estados para Edición (Modal Completo)
   const [editingItem, setEditingItem] = useState(null)
+  const [originalEditingItem, setOriginalEditingItem] = useState(null)
   const [editFiles, setEditFiles] = useState([])
   const [removedReceipts, setRemovedReceipts] = useState([])
   const [editLoading, setEditLoading] = useState(false)
@@ -155,6 +157,7 @@ export default function Statements({ role }) {
     if (confirm(`Are you sure you want to delete this ${type === 'income' ? 'income' : 'expense'}?`)) {
       try {
         await deleteDoc(doc(db, collectionName, id))
+        recordAudit({ action: 'delete', entityType: type === 'income' ? 'income' : 'expense', entityId: id, entityName: type === 'income' ? 'Ingreso' : 'Gasto' })
         loadFinancialData()
       } catch (error) {
         console.error('Error al eliminar:', error)
@@ -220,7 +223,9 @@ export default function Statements({ role }) {
       }
 
       await updateDoc(docRef, payload)
+      recordAudit({ action: 'update', entityType: editingItem.type === 'income' ? 'income' : 'expense', entityId: editingItem.id, entityName: payload.description, changes: getAuditChanges(originalEditingItem || editingItem, payload) })
       setEditingItem(null)
+      setOriginalEditingItem(null)
       setEditFiles([])
       setRemovedReceipts([])
       loadFinancialData()
@@ -234,6 +239,11 @@ export default function Statements({ role }) {
 
   const selectedProperty = properties.find(p => p.id === selectedPropertyId)
   const selectedOwnerName = selectedProperty?.ownerName || 'No owner assigned'
+  const editingAuditLogs = editingItem
+    ? getAuditLogs().filter(log => log.entityId === editingItem.id && log.entityType === (editingItem.type === 'income' ? 'income' : 'expense'))
+    : []
+  const createdAudit = [...editingAuditLogs].reverse().find(log => log.action === 'create')
+  const updatedAudit = editingAuditLogs.find(log => log.action === 'update')
 
   const filterAndSortMovements = (items, type) => items
     .filter(item => type !== 'expense' || selectedProviderIds.length === 0 || selectedProviderIds.includes(item.providerId))
@@ -529,7 +539,7 @@ export default function Statements({ role }) {
                       {role === 'admin' && <>
                       <button 
                         onClick={() => {
-                          setEditingItem({ 
+                          const item = { 
                             type: 'income', 
                             currency: inc.currency || 'USD', 
                             originalAmount: inc.originalAmount || inc.amountUSD || '', 
@@ -537,7 +547,9 @@ export default function Statements({ role }) {
                             ...inc,
                             exchangeRate: getSavedRate(inc),
                             receipts: getReceipts(inc)
-                          })
+                          }
+                          setEditingItem(item)
+                          setOriginalEditingItem(structuredClone(item))
                           setEditFiles([])
                           setRemovedReceipts([])
                         }}
@@ -634,7 +646,7 @@ export default function Statements({ role }) {
                       {role === 'admin' && <>
                       <button 
                         onClick={() => {
-                          setEditingItem({ 
+                          const item = { 
                             type: 'expense', 
                             currency: exp.currency || 'CRC', 
                             originalAmount: exp.originalAmount || exp.amountCRC || '', 
@@ -643,7 +655,9 @@ export default function Statements({ role }) {
                             ...exp,
                             exchangeRate: getSavedRate(exp),
                             receipts: getReceipts(exp)
-                          })
+                          }
+                          setEditingItem(item)
+                          setOriginalEditingItem(structuredClone(item))
                           setEditFiles([])
                           setRemovedReceipts([])
                         }}
@@ -822,7 +836,7 @@ export default function Statements({ role }) {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto">
           <div className="rounded-2xl bg-slate-800 p-6 border border-slate-700 max-w-2xl w-full mx-auto shadow-2xl relative my-8">
             <button 
-              onClick={() => { setEditingItem(null); setEditFiles([]); setRemovedReceipts([]) }}
+              onClick={() => { setEditingItem(null); setOriginalEditingItem(null); setEditFiles([]); setRemovedReceipts([]) }}
               className="absolute top-4 right-4 text-slate-400 hover:text-white bg-slate-900/50 p-1.5 rounded-xl border border-slate-700"
             >
               <X className="h-5 w-5" />
@@ -838,6 +852,10 @@ export default function Statements({ role }) {
                 </h3>
                 <p className="text-xs text-slate-400">Modify the financial record details</p>
               </div>
+            </div>
+            <div className="mb-5 rounded-lg border border-slate-700 bg-slate-900/40 px-3 py-2 text-[11px] text-slate-400">
+              <p>Creado por: <span className="text-slate-200">{createdAudit?.actorName || 'Sin registro local'}</span></p>
+              {updatedAudit && <p className="mt-1">Última modificación por: <span className="text-slate-200">{updatedAudit.source === 'lodgify' ? 'Lodgify / sincronización automática' : updatedAudit.actorName}</span></p>}
             </div>
 
             <form onSubmit={handleUpdate} className="space-y-4">
@@ -1017,7 +1035,7 @@ export default function Statements({ role }) {
               <div className="flex justify-end gap-3 pt-4 border-t border-slate-700">
                 <button
                   type="button"
-                  onClick={() => { setEditingItem(null); setEditFiles([]); setRemovedReceipts([]) }}
+                  onClick={() => { setEditingItem(null); setOriginalEditingItem(null); setEditFiles([]); setRemovedReceipts([]) }}
                   className="px-4 py-2 rounded-xl text-xs font-bold text-slate-300 bg-slate-900 border border-slate-700 hover:bg-slate-700 transition-all"
                 >
                   Cancel

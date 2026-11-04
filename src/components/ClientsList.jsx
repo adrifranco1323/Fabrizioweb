@@ -3,6 +3,7 @@ import { db } from '../firebase/config'
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, query, orderBy } from 'firebase/firestore'
 import { Contact, Plus, Edit2, Trash2, X, Car, Search } from 'lucide-react'
 import { normalizeComparable } from '../utils/formValues'
+import { getAuditChanges, recordAudit } from '../utils/auditLog'
 
 export default function ClientsList() {
   const [clients, setClients] = useState([])
@@ -72,9 +73,12 @@ export default function ClientsList() {
       }
 
       if (editingId) {
+        const previousClient = clients.find(client => client.id === editingId) || {}
         await updateDoc(doc(db, 'clients', editingId), payload)
+        recordAudit({ action: 'update', entityType: 'client', entityId: editingId, entityName: `${payload.firstName} ${payload.lastName}`, changes: getAuditChanges(previousClient, payload) })
       } else {
-        await addDoc(collection(db, 'clients'), payload)
+        const created = await addDoc(collection(db, 'clients'), payload)
+        recordAudit({ action: 'create', entityType: 'client', entityId: created.id, entityName: `${payload.firstName} ${payload.lastName}`, changes: getAuditChanges({}, payload) })
       }
       setIsModalOpen(false)
       fetchClients()
@@ -87,6 +91,7 @@ export default function ClientsList() {
   const handleDelete = async (id) => {
     if (confirm('¿Seguro que deseas eliminar este cliente?')) {
       await deleteDoc(doc(db, 'clients', id))
+      recordAudit({ action: 'delete', entityType: 'client', entityId: id, entityName: 'Cliente' })
       fetchClients()
     }
   }

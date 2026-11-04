@@ -9,9 +9,12 @@
 
 import {setGlobalOptions} from "firebase-functions";
 import {onCall, HttpsError} from "firebase-functions/v2/https";
+import {onSchedule} from "firebase-functions/v2/scheduler";
 import {getApp, initializeApp} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
 import {getFirestore} from "firebase-admin/firestore";
+import {GoogleAuth} from "google-auth-library";
+import {logger} from "firebase-functions";
 // import {onRequest} from "firebase-functions/https";
 // import * as logger from "firebase-functions/logger";
 
@@ -33,6 +36,228 @@ setGlobalOptions({maxInstances: 10});
 initializeApp();
 
 const INITIAL_ADMIN_UID = "Z1bcROoshfhExCgPhD1FWS8zDDp1";
+const FIRESTORE_DATABASE_ID = "fabriziodb";
+const BACKUP_BUCKET = "fabricio-3a3d7.firebasestorage.app";
+const LODGIFY_SYNC_CONFIG = [
+  {
+    propertyName: "Pacifico L302",
+    calendarUrl: "https://www.lodgify.com/29d2107e-bbf1-4a88-9fce-a46fc461d9f7.ics",
+  },
+  {
+    propertyName: "Pacifico L902",
+    calendarUrl: "https://www.lodgify.com/7103e77f-6914-47de-87e3-7932bcdb3220.ics",
+  },
+];
+
+function getCostaRicaDate() {
+  const dateParts = new Intl.DateTimeFormat("en", {
+    timeZone: "America/Costa_Rica",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const date = Object.fromEntries(dateParts.map(({type, value}) => [type, value]));
+  return `${date.year}-${date.month}-${date.day}`;
+}
+
+async function startFirestoreBackup(kind: "historical" | "monthly") {
+  const projectId = getApp().options.projectId;
+  if (!projectId) throw new Error("No se pudo determinar el proyecto de Firebase.");
+
+  const auth = new GoogleAuth({
+    scopes: ["https://www.googleapis.com/auth/datastore"],
+  });
+  const client = await auth.getClient();
+  const date = getCostaRicaDate();
+  const outputUriPrefix = `gs://${BACKUP_BUCKET}/firestore-backups/${FIRESTORE_DATABASE_ID}/${kind}/${date}`;
+  const response = await client.request<{name?: string}>({
+    url: `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${FIRESTORE_DATABASE_ID}:exportDocuments`,
+    method: "POST",
+    data: {outputUriPrefix},
+  });
+
+  logger.info("Respaldo de Firestore iniciado", {
+    kind,
+    outputUriPrefix,
+    operation: response.data.name,
+  });
+}
+
+export const monthlyFirestoreBackup = onSchedule({
+  schedule: "0 2 20 * *",
+  timeZone: "America/Costa_Rica",
+  region: "us-central1",
+  timeoutSeconds: 540,
+}, async () => {
+  await startFirestoreBackup("monthly");
+});
+
+export const initialFirestoreBackup = onSchedule({
+  schedule: "every 1 minutes",
+  timeZone: "America/Costa_Rica",
+  region: "us-central1",
+  timeoutSeconds: 540,
+  maxInstances: 1,
+}, async () => {
+  await startFirestoreBackup("historical");
+});
+
+type LodgifyEvent = {
+  uid: string;
+  summary: string;
+  startDate: string;
+  endDate: string;
+  endDateExclusive: string;
+};
+
+function parseIcalDate(value: string) {
+  const date = value.trim().slice(0, 8);
+  if (!/^\d{8}$/.test(date)) return "";
+  return `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}`;
+}
+
+function subtractOneDay(isoDate: string) {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
+function parseLodgifyCalendar(calendarText: string): LodgifyEvent[] {
+  const lines = calendarText.replace(/\r\n[ \t]/g, "").replace(/\n[ \t]/g, "").split(/\r?\n/);
+  const events: LodgifyEvent[] = [];
+  let current: Partial<LodgifyEvent> | null = null;
+
+  for (const line of lines) {
+    if (line === "BEGIN:VEVENT") {
+      current = {};
+      continue;
+    }
+    if (line === "END:VEVENT") {
+      if (current?.uid && current.startDate && current.endDateExclusive) {
+        events.push({
+          uid: current.uid,
+          summary: current.summary || "Reserva Lodgify",
+          startDate: current.startDate,
+          endDate: subtractOneDay(current.endDateExclusive),
+          endDateExclusive: current.endDateExclusive,
+        });
+      }
+      current = null;
+      continue;
+    }
+    if (!current) continue;
+
+    const separator = line.indexOf(":");
+    if (separator === -1) continue;
+    const name = line.slice(0, separator).split(";")[0];
+    const value = line.slice(separator + 1);
+    if (name === "UID") current.uid = value;
+    if (name === "SUMMARY") current.summary = value;
+    if (name === "DTSTART") current.startDate = parseIcalDate(value);
+    if (name === "DTEND") current.endDateExclusive = parseIcalDate(value);
+  }
+
+  return events;
+}
+
+async function syncLodgifyProperty(
+  db: FirebaseFirestore.Firestore,
+  config: {propertyName: string; calendarUrl: string},
+) {
+  const propertyQuery = await db.collection("propertyCalendarDirectory")
+    .where("name", "==", config.propertyName)
+    .limit(1)
+    .get();
+  if (propertyQuery.empty) {
+    throw new Error(`No se encontró la propiedad "${config.propertyName}".`);
+  }
+
+  const propertyId = propertyQuery.docs[0].id;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  let calendarText: string;
+  try {
+    const response = await fetch(config.calendarUrl, {signal: controller.signal});
+    if (!response.ok) throw new Error(`Lodgify respondió con ${response.status} para ${config.propertyName}.`);
+    calendarText = await response.text();
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  const incomingEvents = parseLodgifyCalendar(calendarText);
+  const existingSnapshot = await db.collection("visits").where("propertyId", "==", propertyId).get();
+  const imported = existingSnapshot.docs.filter((item) => item.data().source === "lodgify");
+  const existingByUid = new Map(imported.map((item) => [item.data().lodgifyUid, item]));
+  const incomingUids = new Set(incomingEvents.map((event) => event.uid));
+  const operations: Array<{type: "set" | "update" | "delete"; ref: FirebaseFirestore.DocumentReference; data?: Record<string, unknown>}> = [];
+
+  for (const event of incomingEvents) {
+    const data = {
+      propertyId,
+      eventKind: "visit",
+      type: "rental",
+      guestName: event.summary,
+      startDate: event.startDate,
+      endDate: event.endDate,
+      notes: "Sincronizado desde Lodgify",
+      source: "lodgify",
+      lodgifyUid: event.uid,
+      lodgifyEndDateExclusive: event.endDateExclusive,
+      updatedAt: new Date(),
+    };
+    const existing = existingByUid.get(event.uid);
+    if (existing) {
+      operations.push({type: "update", ref: existing.ref, data});
+    } else {
+      operations.push({type: "set", ref: db.collection("visits").doc(), data: {...data, createdAt: new Date()}});
+    }
+  }
+
+  for (const item of imported) {
+    if (!incomingUids.has(item.data().lodgifyUid)) {
+      operations.push({type: "delete", ref: item.ref});
+    }
+  }
+
+  for (let index = 0; index < operations.length; index += 450) {
+    const batch = db.batch();
+    operations.slice(index, index + 450).forEach((operation) => {
+      if (operation.type === "delete") batch.delete(operation.ref);
+      if (operation.type === "update") batch.update(operation.ref, operation.data || {});
+      if (operation.type === "set") batch.set(operation.ref, operation.data || {});
+    });
+    await batch.commit();
+  }
+
+  return {
+    propertyName: config.propertyName,
+    created: incomingEvents.filter((event) => !existingByUid.has(event.uid)).length,
+    updated: incomingEvents.filter((event) => existingByUid.has(event.uid)).length,
+    removed: imported.filter((item) => !incomingUids.has(item.data().lodgifyUid)).length,
+  };
+}
+
+export const syncLodgifyCalendars = onSchedule({
+  schedule: "every 15 minutes",
+  timeZone: "America/Costa_Rica",
+  region: "us-central1",
+  timeoutSeconds: 120,
+  maxInstances: 1,
+}, async () => {
+  const db = getFirestore(getApp(), FIRESTORE_DATABASE_ID);
+  const results = [];
+  for (const config of LODGIFY_SYNC_CONFIG) {
+    try {
+      results.push(await syncLodgifyProperty(db, config));
+    } catch (error) {
+      logger.error("Error sincronizando Lodgify", {
+        propertyName: config.propertyName,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  logger.info("Sincronización de Lodgify completada", {results});
+});
 
 // export const helloWorld = onRequest((request, response) => {
 //   logger.info("Hello logs!", {structuredData: true});
@@ -185,4 +410,3 @@ export const migrateCalendarData = onCall(async (request) => {
   }
   return {properties: properties.size, providers: providers.size};
 });
-

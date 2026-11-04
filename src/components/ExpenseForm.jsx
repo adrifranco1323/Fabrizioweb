@@ -5,6 +5,7 @@ import { ref, uploadBytes, getDownloadURL } from 'firebase/storage'
 import { Receipt, Upload, Check, ArrowDownLeft, Calendar, X } from 'lucide-react'
 import { getCostaRicaDate } from '../utils/formValues'
 import HouseSelectionNotice from './HouseSelectionNotice'
+import { getAuditChanges, recordAudit } from '../utils/auditLog'
 
 export default function ExpenseForm({ onExpenseAdded }) {
   const [movementType, setMovementType] = useState('expense')
@@ -106,7 +107,14 @@ export default function ExpenseForm({ onExpenseAdded }) {
         payload.providerId = providerId || null
       }
 
-      await addDoc(collection(db, targetCollection), payload)
+      const created = await addDoc(collection(db, targetCollection), payload)
+      recordAudit({
+        action: 'create',
+        entityType: movementType === 'income' ? 'income' : 'expense',
+        entityId: created.id,
+        entityName: payload.description,
+        changes: getAuditChanges({}, payload),
+      })
 
       setAmount('')
       setDescription('')

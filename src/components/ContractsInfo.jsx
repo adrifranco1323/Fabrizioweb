@@ -4,6 +4,7 @@ import { collection, getDocs, doc, updateDoc } from 'firebase/firestore'
 import { Edit2, X, Check, Building, Search, CloudDownload, RefreshCw, Wifi, WifiOff } from 'lucide-react'
 import { normalizeComparable } from '../utils/formValues'
 import { readOfflineContracts, saveOfflineContracts } from '../utils/contractsOfflineStore'
+import { getAuditChanges, recordAudit } from '../utils/auditLog'
 
 export default function ContractsInfo() {
   const [properties, setProperties] = useState([])
@@ -110,6 +111,7 @@ export default function ContractsInfo() {
       await updateDoc(docRef, {
         contractsInfo: editingProperty.contractsInfo || {}
       })
+      recordAudit({ action: 'update', entityType: 'contract', entityId: editingProperty.id, entityName: editingProperty.name, changes: getAuditChanges(properties.find(property => property.id === editingProperty.id)?.contractsInfo || {}, editingProperty.contractsInfo || {}) })
       setEditingProperty(null)
       await fetchProperties()
     } catch (error) {

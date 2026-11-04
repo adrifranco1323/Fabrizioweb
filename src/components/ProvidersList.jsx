@@ -3,6 +3,7 @@ import { db } from '../firebase/config'
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, setDoc } from 'firebase/firestore'
 import { Users, Plus, Edit2, Trash2, X, Search } from 'lucide-react'
 import { normalizeComparable } from '../utils/formValues'
+import { getAuditChanges, recordAudit } from '../utils/auditLog'
 
 export default function ProvidersList({ role }) {
   const [providers, setProviders] = useState([])
@@ -65,11 +66,14 @@ export default function ProvidersList({ role }) {
       }
       const payload = { name: name.trim(), contactName, category, bank, currency, iban, phone, email }
       if (editingId) {
+        const previousProvider = providers.find(provider => provider.id === editingId) || {}
         await updateDoc(doc(db, 'providers', editingId), payload)
         await setDoc(doc(db, 'providerDirectory', editingId), { name: name.trim() }, { merge: true })
+        recordAudit({ action: 'update', entityType: 'provider', entityId: editingId, entityName: payload.name, changes: getAuditChanges(previousProvider, payload) })
       } else {
         const providerRef = await addDoc(collection(db, 'providers'), payload)
         await setDoc(doc(db, 'providerDirectory', providerRef.id), { name: name.trim() })
+        recordAudit({ action: 'create', entityType: 'provider', entityId: providerRef.id, entityName: payload.name, changes: getAuditChanges({}, payload) })
       }
       setIsModalOpen(false)
       fetchProviders()
@@ -83,6 +87,7 @@ export default function ProvidersList({ role }) {
     if (confirm('¿Deseas eliminar este proveedor?')) {
       await deleteDoc(doc(db, 'providers', id))
       await deleteDoc(doc(db, 'providerDirectory', id))
+      recordAudit({ action: 'delete', entityType: 'provider', entityId: id, entityName: 'Proveedor' })
       fetchProviders()
     }
   }

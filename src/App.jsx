@@ -15,7 +15,8 @@ import CalendarView from './components/CalendarView'
 import OwnerApp from './components/OwnerApp'
 import ClientProfile from './components/ClientProfile'
 import SharedAccounts from './components/SharedAccounts'
-import { Home, Receipt, PieChart, Users, FileText, Contact, Menu, X, LogOut, UserCog, CalendarDays, Layers } from 'lucide-react'
+import AuditLog from './components/AuditLog'
+import { Home, Receipt, PieChart, Users, FileText, Contact, Menu, X, LogOut, UserCog, CalendarDays, Layers, History } from 'lucide-react'
 
 const NAV_ITEMS = [
   { key: 'statements', label: 'Estados de Cuenta', icon: PieChart, roles: ['admin', 'assistant'] },
@@ -28,6 +29,7 @@ const NAV_ITEMS = [
   { key: 'calendar', label: 'Calendario', icon: CalendarDays, roles: ['admin', 'assistant', 'maid'] },
   { key: 'clientProfile', label: 'Conoce a tu Cliente', icon: Users, roles: ['admin', 'assistant'] },
   { key: 'users', label: 'Usuarios', icon: UserCog, roles: ['admin'] },
+  { key: 'auditLog', label: 'Log', icon: History, roles: ['admin'] },
 ]
 
 const INITIAL_ADMIN_UID = 'Z1bcROoshfhExCgPhD1FWS8zDDp1'
@@ -353,6 +355,7 @@ export default function App() {
           {safeActiveTab === 'calendar' && <CalendarView role={role} />}
           {safeActiveTab === 'clientProfile' && <ClientProfile role={role} />}
           {safeActiveTab === 'users' && <UsersList />}
+          {safeActiveTab === 'auditLog' && <AuditLog />}
         </div>
       </main>
     </div>

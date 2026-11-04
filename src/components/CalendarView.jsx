@@ -1,10 +1,12 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import { db } from '../firebase/config'
 import { collection, getDocs, getDoc, addDoc, updateDoc, deleteDoc, doc, query, where, orderBy } from 'firebase/firestore'
 import { CalendarDays, ChevronLeft, ChevronRight, Plus, X, Trash2, Cake, Home, Users as UsersIcon } from 'lucide-react'
 import { getCostaRicaDate } from '../utils/formValues'
 import DateRangePicker from './DateRangePicker'
 import HouseSelectionNotice from './HouseSelectionNotice'
+import LodgifySyncPreview from './LodgifySyncPreview'
+import { getAuditChanges, recordAudit } from '../utils/auditLog'
 
 const VISIT_TYPE_COLORS = {
   owner: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
@@ -115,7 +117,7 @@ export default function CalendarView({ role, ownerPropertyId }) {
   const [saving, setSaving] = useState(false)
   const [showHouseWarning, setShowHouseWarning] = useState(false)
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setLoading(true)
     try {
       if (ownerPropertyId) {
@@ -142,9 +144,9 @@ export default function CalendarView({ role, ownerPropertyId }) {
     } finally {
       setLoading(false)
     }
-  }
+  }, [ownerPropertyId])
 
-  useEffect(() => { fetchData() }, [])
+  useEffect(() => { fetchData() }, [fetchData])
 
   const monthDays = useMemo(() => buildMonthGrid(cursor.getFullYear(), cursor.getMonth()), [cursor])
   const weeks = useMemo(() => {
@@ -231,9 +233,12 @@ export default function CalendarView({ role, ownerPropertyId }) {
         notes: notes.trim(),
       }
       if (editingId) {
+        const previousVisit = visits.find(visit => visit.id === editingId) || {}
         await updateDoc(doc(db, 'visits', editingId), payload)
+        recordAudit({ action: 'update', entityType: 'visit', entityId: editingId, entityName: guestName.trim() || eventKindLabels[eventKind], changes: getAuditChanges(previousVisit, payload) })
       } else {
-        await addDoc(collection(db, 'visits'), payload)
+        const created = await addDoc(collection(db, 'visits'), payload)
+        recordAudit({ action: 'create', entityType: 'visit', entityId: created.id, entityName: guestName.trim() || eventKindLabels[eventKind], changes: getAuditChanges({}, payload) })
       }
       setIsModalOpen(false)
       fetchData()
@@ -249,6 +254,7 @@ export default function CalendarView({ role, ownerPropertyId }) {
     if (!confirm(isOwnerView ? 'Delete this visit?' : '¿Eliminar esta visita?')) return
     try {
       await deleteDoc(doc(db, 'visits', id))
+      recordAudit({ action: 'delete', entityType: 'visit', entityId: id, entityName: 'Evento de calendario' })
       fetchData()
     } catch (error) {
       console.error('Error al eliminar la visita:', error)
@@ -492,6 +498,8 @@ export default function CalendarView({ role, ownerPropertyId }) {
           </div>
         </div>
       </div>
+
+      <LodgifySyncPreview properties={properties} onSynced={fetchData} canSync={role === 'admin'} />
 
       {isModalOpen && canManage && (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4 sm:items-center">

@@ -3,6 +3,7 @@ import { db } from '../firebase/config'
 import { collection, getDocs, addDoc, updateDoc, doc, query, orderBy, serverTimestamp, where, writeBatch, deleteField } from 'firebase/firestore'
 import { Home, Plus, Edit2, Trash2, X, UserPlus, KeyRound, RefreshCw, Copy, Search } from 'lucide-react'
 import { normalizeComparable } from '../utils/formValues'
+import { getAuditChanges, recordAudit } from '../utils/auditLog'
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // sin 0/O/1/I para evitar confusiones
 
@@ -158,12 +159,15 @@ export default function PropertiesList() {
 
     try {
       if (editingId) {
+        const previousProperty = properties.find(property => property.id === editingId) || {}
         await updateDoc(doc(db, 'properties', editingId), { ...payload, birthdays: deleteField() })
         await syncPropertyDirectories(editingId, payload)
+        recordAudit({ action: 'update', entityType: 'property', entityId: editingId, entityName: payload.name, changes: getAuditChanges(previousProperty, payload) })
       } else {
         payload.createdAt = serverTimestamp()
         const propertyRef = await addDoc(collection(db, 'properties'), payload)
         await syncPropertyDirectories(propertyRef.id, payload)
+        recordAudit({ action: 'create', entityType: 'property', entityId: propertyRef.id, entityName: payload.name, changes: getAuditChanges({}, payload) })
       }
       setIsModalOpen(false)
       fetchData()
@@ -195,6 +199,7 @@ export default function PropertiesList() {
         email: newClient.email.trim(),
         cars: newClient.cars.trim()
       })
+      recordAudit({ action: 'create', entityType: 'client', entityId: docRef.id, entityName: `${newClient.firstName.trim()} ${newClient.lastName.trim()}`, changedFields: ['firstName', 'lastName', 'phone', 'email', 'cars'] })
 
       const clientQuery = query(collection(db, 'clients'), orderBy('firstName', 'asc'))
       const clientSnap = await getDocs(clientQuery)
@@ -218,6 +223,7 @@ export default function PropertiesList() {
         batch.delete(doc(db, 'propertyStatementDirectory', id))
         batch.delete(doc(db, 'properties', id))
         await batch.commit()
+        recordAudit({ action: 'delete', entityType: 'property', entityId: id, entityName: 'Casa', changedFields: ['property', 'calendarDirectory', 'statementDirectory'] })
         fetchData()
       } catch (error) {
         console.error("Error al eliminar:", error)
