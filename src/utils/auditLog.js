@@ -1,22 +1,24 @@
-import { auth } from '../firebase/config'
+import { addDoc, collection, getDocs, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore'
+import { auth, db } from '../firebase/config'
 
-const STORAGE_KEY = 'fae-local-audit-log'
-const UPDATED_EVENT = 'fae-local-audit-log-updated'
+const COLLECTION = 'auditLogs'
 const TECHNICAL_FIELDS = new Set(['createdAt', 'updatedAt', 'birthdays'])
 
-function readLogs() {
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY)
-    const logs = stored ? JSON.parse(stored) : []
-    return Array.isArray(logs) ? logs : []
-  } catch (error) {
-    console.error('No se pudo leer la bitácora local:', error)
-    return []
-  }
+const byDateDesc = (a, b) => new Date(b.occurredAt) - new Date(a.occurredAt)
+const toLog = snapshot => ({ id: snapshot.id, ...snapshot.data() })
+
+export function subscribeAuditLogs(onData, onError) {
+  const q = query(collection(db, COLLECTION), orderBy('occurredAt', 'desc'), limit(1000))
+  return onSnapshot(q, snap => onData(snap.docs.map(toLog)), onError)
 }
 
-export function getAuditLogs() {
-  return readLogs().sort((a, b) => new Date(b.occurredAt) - new Date(a.occurredAt))
+export async function getEntityAuditLogs(entityId, entityType) {
+  try {
+    const snap = await getDocs(query(collection(db, COLLECTION), where('entityId', '==', entityId)))
+    return snap.docs.map(toLog).filter(log => log.entityType === entityType).sort(byDateDesc)
+  } catch {
+    return []
+  }
 }
 
 export function getAuditChanges(before = {}, after = {}) {
@@ -45,27 +47,20 @@ export function recordAudit({
   const user = auth.currentUser
   const resolvedChanges = changes.length ? changes : getAuditChanges(before, after)
   const entry = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     action,
     entityType,
     entityId,
     entityName: entityName || entityType,
     changedFields: changedFields.length ? changedFields : resolvedChanges.map(change => change.field),
-    changes: resolvedChanges,
+    changes: JSON.parse(JSON.stringify(resolvedChanges)),
     source,
     actorUid: user?.uid || '',
-    actorName: user?.email || 'Usuario local',
+    actorName: user?.email || 'Usuario',
     actorRole: source === 'system' ? 'system' : 'user',
     occurredAt: new Date().toISOString(),
   }
 
-  const logs = [entry, ...readLogs()].slice(0, 1000)
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(logs))
-    window.dispatchEvent(new CustomEvent(UPDATED_EVENT))
-  } catch (error) {
-    console.error('No se pudo guardar la bitácora local:', error)
-  }
+  addDoc(collection(db, COLLECTION), entry).catch(error => {
+    console.error('No se pudo guardar la bitácora:', error)
+  })
 }
-
-export { UPDATED_EVENT }

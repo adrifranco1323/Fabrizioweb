@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Eye, Filter, History } from 'lucide-react'
-import { getAuditLogs, UPDATED_EVENT } from '../utils/auditLog'
+import { subscribeAuditLogs } from '../utils/auditLog'
 
 const ACTION_LABELS = {
   create: 'Creación',
@@ -34,16 +34,18 @@ function formatValue(value) {
 }
 
 export default function AuditLog() {
-  const [logs, setLogs] = useState(getAuditLogs)
+  const [logs, setLogs] = useState([])
+  const [loadError, setLoadError] = useState(false)
   const [action, setAction] = useState('')
   const [entityType, setEntityType] = useState('')
   const [actor, setActor] = useState('')
   const [expandedId, setExpandedId] = useState(null)
 
   useEffect(() => {
-    const refresh = () => setLogs(getAuditLogs())
-    window.addEventListener(UPDATED_EVENT, refresh)
-    return () => window.removeEventListener(UPDATED_EVENT, refresh)
+    return subscribeAuditLogs(setLogs, error => {
+      console.error('No se pudo cargar la bitácora:', error)
+      setLoadError(true)
+    })
   }, [])
 
   const actors = useMemo(() => [...new Set(logs.map(log => log.actorName).filter(Boolean))].sort(), [logs])
@@ -63,7 +65,8 @@ export default function AuditLog() {
           </div>
           <div>
             <h2 className="text-lg font-bold text-white">Bitácora de cambios</h2>
-            <p className="text-xs text-slate-400">Registro local de las acciones realizadas en esta sesión de prueba</p>
+            <p className="text-xs text-slate-400">Registro compartido de las acciones realizadas en el sistema</p>
+            {loadError && <p className="text-xs text-rose-400">No se pudo cargar la bitácora.</p>}
           </div>
         </div>
       </div>

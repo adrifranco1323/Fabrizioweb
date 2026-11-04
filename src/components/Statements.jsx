@@ -8,7 +8,7 @@ import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas-pro'
 import { getCostaRicaDate, getCostaRicaMonthStart } from '../utils/formValues'
 import HouseSelectionNotice from './HouseSelectionNotice'
-import { getAuditChanges, getAuditLogs, recordAudit } from '../utils/auditLog'
+import { getAuditChanges, getEntityAuditLogs, recordAudit } from '../utils/auditLog'
 import { 
   Building2, ArrowDownLeft, ArrowUpRight, Wallet, 
   FileText, ExternalLink, Edit2, Trash2, X, Check, Printer, Upload, Calendar, Receipt, ArrowUp, ArrowDown, ArrowUpDown, ChevronDown
@@ -239,9 +239,18 @@ export default function Statements({ role }) {
 
   const selectedProperty = properties.find(p => p.id === selectedPropertyId)
   const selectedOwnerName = selectedProperty?.ownerName || 'No owner assigned'
-  const editingAuditLogs = editingItem
-    ? getAuditLogs().filter(log => log.entityId === editingItem.id && log.entityType === (editingItem.type === 'income' ? 'income' : 'expense'))
-    : []
+  const [editingAuditLogs, setEditingAuditLogs] = useState([])
+  useEffect(() => {
+    if (!editingItem) {
+      setEditingAuditLogs([])
+      return
+    }
+    let cancelled = false
+    getEntityAuditLogs(editingItem.id, editingItem.type === 'income' ? 'income' : 'expense').then(logs => {
+      if (!cancelled) setEditingAuditLogs(logs)
+    })
+    return () => { cancelled = true }
+  }, [editingItem])
   const createdAudit = [...editingAuditLogs].reverse().find(log => log.action === 'create')
   const updatedAudit = editingAuditLogs.find(log => log.action === 'update')
 

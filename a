@@ -127,6 +127,13 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    match /auditLogs/{logId} {
+      allow read: if isAdmin() || (isAssistant() && resource.data.entityType in ['income', 'expense']);
+      allow create: if (isAdmin() || isAssistant())
+        && request.resource.data.actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
