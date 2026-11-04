@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Eye, Filter, History } from 'lucide-react'
+import { collection, getDocs } from 'firebase/firestore'
+import { db } from '../firebase/config'
 import { subscribeAuditLogs } from '../utils/auditLog'
 
 const ACTION_LABELS = {
@@ -27,7 +29,8 @@ function formatDate(value) {
   })
 }
 
-function formatValue(value) {
+function formatValue(value, field, names) {
+  if ((field === 'propertyId' || field === 'providerId') && value && names[value]) return names[value]
   if (value === null || value === undefined || value === '') return '—'
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
@@ -46,6 +49,17 @@ export default function AuditLog() {
       console.error('No se pudo cargar la bitácora:', error)
       setLoadError(true)
     })
+  }, [])
+
+  const [names, setNames] = useState({})
+  useEffect(() => {
+    Promise.all([getDocs(collection(db, 'properties')), getDocs(collection(db, 'providers'))])
+      .then(snaps => {
+        const map = {}
+        snaps.forEach(snap => snap.docs.forEach(d => { map[d.id] = d.data().name || d.data().companyName || d.id }))
+        setNames(map)
+      })
+      .catch(error => console.error('No se pudieron cargar los nombres:', error))
   }, [])
 
   const actors = useMemo(() => [...new Set(logs.map(log => log.actorName).filter(Boolean))].sort(), [logs])
@@ -132,7 +146,7 @@ export default function AuditLog() {
                   {expandedId === log.id && (
                     <div className="mt-2 max-w-md space-y-1 text-xs">
                       {log.changes?.length
-                        ? log.changes.map(change => <div key={change.field}><span className="text-slate-300">{change.field}:</span> {formatValue(change.before)} → {formatValue(change.after)}</div>)
+                        ? log.changes.map(change => <div key={change.field}><span className="text-slate-300">{change.field}:</span> {formatValue(change.before, change.field, names)} → {formatValue(change.after, change.field, names)}</div>)
                         : <span>{log.changedFields?.join(', ') || 'Sin detalles'}</span>}
                     </div>
                   )}
