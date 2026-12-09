@@ -1,12 +1,19 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { db } from '../firebase/config'
 import { collection, getDocs, getDoc, addDoc, updateDoc, deleteDoc, doc, query, where, orderBy } from 'firebase/firestore'
-import { CalendarDays, ChevronLeft, ChevronRight, Plus, X, Trash2, Cake, Home, Users as UsersIcon } from 'lucide-react'
+import jsPDF from 'jspdf'
+import { CalendarDays, Check, ChevronLeft, ChevronRight, Download, Plus, X, Trash2, Cake, Home, Users as UsersIcon } from 'lucide-react'
 import { getCostaRicaDate } from '../utils/formValues'
 import DateRangePicker from './DateRangePicker'
 import HouseSelectionNotice from './HouseSelectionNotice'
 import LodgifySyncPreview from './LodgifySyncPreview'
 import { getAuditChanges, recordAudit } from '../utils/auditLog'
+import {
+  getCalendarDayEvents,
+  getCalendarReservations,
+  getReservationCheckoutDate,
+  getReservationNightCount,
+} from '../utils/calendarEvents'
 
 const VISIT_TYPE_COLORS = {
   owner: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
@@ -102,7 +109,14 @@ export default function CalendarView({ role, ownerPropertyId }) {
   const [visits, setVisits] = useState([])
   const [birthdays, setBirthdays] = useState([])
   const [calendarPropertyId, setCalendarPropertyId] = useState(ownerPropertyId || '')
+  const [reportStartDate, setReportStartDate] = useState(`${todayISO.slice(0, 7)}-01`)
+  const [reportEndDate, setReportEndDate] = useState(
+    `${todayISO.slice(0, 7)}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`,
+  )
+  const [showAvailable, setShowAvailable] = useState(false)
+  const [generatingReport, setGeneratingReport] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
   const [selectedDate, setSelectedDate] = useState(todayISO)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingId, setEditingId] = useState(null)
@@ -119,6 +133,7 @@ export default function CalendarView({ role, ownerPropertyId }) {
 
   const fetchData = useCallback(async () => {
     setLoading(true)
+    setLoadError(false)
     try {
       if (ownerPropertyId) {
         const [propSnap, visitSnap, birthdaySnap] = await Promise.all([
@@ -141,6 +156,7 @@ export default function CalendarView({ role, ownerPropertyId }) {
       setBirthdays(birthdaySnap.docs.map(d => ({ id: d.id, ...d.data() })))
     } catch (error) {
       console.error('Error al cargar el calendario:', error)
+      setLoadError(true)
     } finally {
       setLoading(false)
     }
@@ -168,16 +184,7 @@ export default function CalendarView({ role, ownerPropertyId }) {
   }, [birthdays])
 
   const getEventsForDay = (dateObj) => {
-    const iso = toISODate(dateObj)
-    const monthDay = iso.slice(5)
-    const dayVisits = visits.filter(v =>
-      v.startDate && v.endDate && iso >= v.startDate && iso <= v.endDate &&
-      (!calendarPropertyId || v.propertyId === calendarPropertyId)
-    )
-    const dayBirthdays = (birthdaysByMonthDay[monthDay] || []).filter(b =>
-      !calendarPropertyId || b.propertyId === calendarPropertyId
-    )
-    return { dayVisits, dayBirthdays }
+    return getCalendarDayEvents(toISODate(dateObj), visits, birthdaysByMonthDay, calendarPropertyId)
   }
 
   const resetForm = () => {
@@ -264,6 +271,103 @@ export default function CalendarView({ role, ownerPropertyId }) {
   const selectedDayEvents = getEventsForDay(new Date(`${selectedDate}T00:00:00`))
   const monthLabel = cursor.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
 
+  const handleDownloadReservationsReport = () => {
+    if (!calendarPropertyId) return
+    setGeneratingReport(true)
+    try {
+      const property = properties.find(item => item.id === calendarPropertyId)
+      const reservations = getCalendarReservations(visits, calendarPropertyId, reportStartDate, reportEndDate)
+      const pdf = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' })
+      const pageWidth = pdf.internal.pageSize.getWidth()
+      const pageHeight = pdf.internal.pageSize.getHeight()
+      const margin = 28
+      const columns = [
+        { label: isOwnerView ? 'Property' : 'Casa', width: 132 },
+        { label: isOwnerView ? 'Guest' : 'Huésped', width: 230 },
+        { label: isOwnerView ? 'Check-in' : 'Entrada', width: 110 },
+        { label: isOwnerView ? 'Check-out' : 'Salida', width: 110 },
+        { label: isOwnerView ? 'Nights' : 'Noches', width: 65 },
+        { label: isOwnerView ? 'Type' : 'Tipo', width: pageWidth - margin * 2 - 647 },
+      ]
+      let y = 40
+
+      const drawTableHeader = () => {
+        let x = margin
+        pdf.setFont('helvetica', 'bold')
+        pdf.setFontSize(10)
+        pdf.setDrawColor(185, 194, 190)
+        columns.forEach(column => {
+          pdf.setFillColor(255, 255, 255)
+          pdf.rect(x, y, column.width, 24, 'FD')
+          pdf.setTextColor(0, 0, 0)
+          pdf.text(column.label, x + 6, y + 16)
+          x += column.width
+        })
+        y += 24
+      }
+
+      pdf.setFont('helvetica', 'bold')
+      pdf.setFontSize(16)
+      pdf.text(isOwnerView ? 'Reservations Report' : 'Reporte de reservas', margin, y)
+      y += 24
+      pdf.setFont('helvetica', 'normal')
+      pdf.setFontSize(10)
+      pdf.text(`${isOwnerView ? 'House' : 'Casa'}: ${property?.name || (isOwnerView ? 'House' : 'Casa')}`, margin, y)
+      y += 15
+      pdf.text(`${isOwnerView ? 'Period' : 'Periodo'}: ${reportStartDate} - ${reportEndDate}`, margin, y)
+      pdf.text(`${isOwnerView ? 'Reservations' : 'Reservas'}: ${reservations.length}`, pageWidth - margin, y, { align: 'right' })
+      y += 20
+      drawTableHeader()
+
+      if (reservations.length === 0) {
+        pdf.setFont('helvetica', 'normal')
+        pdf.text(isOwnerView ? 'No reservations for this period.' : 'No hay reservas en este periodo.', margin, y)
+      } else {
+        reservations.forEach((reservation, index) => {
+          const checkOut = getReservationCheckoutDate(reservation)
+          const values = [
+            property?.name || (isOwnerView ? 'House' : 'Casa'),
+            reservation.guestName || (isOwnerView ? 'Unnamed guest' : 'Sin nombre'),
+            reservation.startDate || '',
+            checkOut,
+            getReservationNightCount(reservation.startDate, checkOut),
+            visitTypeLabels[reservation.type] || visitTypeLabels.owner,
+          ]
+          const wrappedValues = values.map((value, columnIndex) => (
+            pdf.splitTextToSize(String(value ?? ''), columns[columnIndex].width - 12)
+          ))
+          const rowHeight = Math.max(24, ...wrappedValues.map(lines => lines.length * 11 + 8))
+          if (y + rowHeight > pageHeight - margin) {
+            pdf.addPage()
+            y = margin
+            drawTableHeader()
+          }
+
+          pdf.setFont('helvetica', 'normal')
+          pdf.setFontSize(9)
+          pdf.setTextColor(45, 55, 52)
+          pdf.setDrawColor(210, 216, 213)
+          let x = margin
+          columns.forEach((column, columnIndex) => {
+            pdf.setFillColor(index % 2 === 0 ? 255 : 249, index % 2 === 0 ? 255 : 251, index % 2 === 0 ? 255 : 250)
+            pdf.rect(x, y, column.width, rowHeight, 'FD')
+            pdf.text(wrappedValues[columnIndex], x + 6, y + 13)
+            x += column.width
+          })
+          y += rowHeight
+        })
+      }
+
+      const safePropertyName = (property?.name || 'casa').replace(/[<>:"/\\|?*]/g, '_').replace(/\s+/g, '_')
+      pdf.save(`Reporte_reservas_${safePropertyName}_${reportStartDate}_${reportEndDate}.pdf`)
+    } catch (error) {
+      console.error('Error al generar el reporte de reservas:', error)
+      alert(isOwnerView ? 'The reservations report could not be generated.' : 'No se pudo generar el reporte de reservas.')
+    } finally {
+      setGeneratingReport(false)
+    }
+  }
+
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-800 p-4 rounded-xl border border-slate-700">
@@ -281,7 +385,10 @@ export default function CalendarView({ role, ownerPropertyId }) {
           {!ownerPropertyId && (
             <select
               value={calendarPropertyId}
-              onChange={e => setCalendarPropertyId(e.target.value)}
+              onChange={e => {
+                setCalendarPropertyId(e.target.value)
+                setShowAvailable(false)
+              }}
               aria-label="Filtrar calendario por casa"
               className="w-full rounded-xl border border-slate-700 bg-slate-900 p-2.5 text-sm text-white focus:outline-none sm:w-52"
             >
@@ -290,6 +397,33 @@ export default function CalendarView({ role, ownerPropertyId }) {
                 <option key={property.id} value={property.id}>{property.name || 'Casa sin nombre'}</option>
               ))}
             </select>
+          )}
+          {calendarPropertyId && (
+            <button
+              type="button"
+              onClick={() => setShowAvailable(value => !value)}
+              aria-pressed={showAvailable}
+              className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition-all ${
+                showAvailable
+                  ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
+              }`}
+            >
+              {showAvailable ? (isOwnerView ? 'Show all' : 'Ver todos') : (isOwnerView ? 'Show available' : 'Ver disponibles')}
+            </button>
+          )}
+          {calendarPropertyId && (
+            <button
+              type="button"
+              onClick={handleDownloadReservationsReport}
+              disabled={generatingReport || loading || loadError}
+              className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-xs font-semibold text-slate-300 transition-all hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              {generatingReport
+                ? (isOwnerView ? 'Generating...' : 'Generando...')
+                : (isOwnerView ? 'Download report' : 'Descargar reporte')}
+            </button>
           )}
           <button onClick={() => setCursor(new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1))} className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white">
             <ChevronLeft className="h-4 w-4" />
@@ -309,6 +443,35 @@ export default function CalendarView({ role, ownerPropertyId }) {
         </div>
       </div>
 
+      {showAvailable && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+          <span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm border border-emerald-500 bg-emerald-500/30" /> {isOwnerView ? 'Available' : 'Disponible'}</span>
+          <span className="flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm border border-slate-700 bg-slate-950" /> {isOwnerView ? 'Has events' : 'Con eventos'}</span>
+          <span className="text-slate-400">{isOwnerView
+            ? 'Days with visits, rentals, blocks or birthdays are shown in gray. Select them to see details.'
+            : 'Los días con visitas, rentas, bloqueos o cumpleaños aparecen en gris. Selecciónalos para ver sus detalles.'}</span>
+        </div>
+      )}
+
+      {calendarPropertyId && (
+        <div className="flex flex-col gap-2 rounded-xl border border-slate-700 bg-slate-800 p-3 sm:flex-row sm:items-center">
+          <div className="sm:w-44">
+            <p className="text-xs font-semibold text-white">{isOwnerView ? 'Report date range' : 'Rango del reporte'}</p>
+            <p className="text-[11px] text-slate-400">{isOwnerView ? 'Independent of the calendar view' : 'Independiente del mes del calendario'}</p>
+          </div>
+          <DateRangePicker
+            locale={isOwnerView ? 'en' : 'es'}
+            startDate={reportStartDate}
+            endDate={reportEndDate}
+            onChange={(start, end) => {
+              setReportStartDate(start)
+              setReportEndDate(end)
+            }}
+            className="w-full sm:max-w-md"
+          />
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 bg-slate-800 rounded-2xl border border-slate-700 shadow-xl p-3">
           <div className="grid grid-cols-7 text-center text-[10px] uppercase tracking-wider text-slate-400 mb-1">
@@ -316,6 +479,13 @@ export default function CalendarView({ role, ownerPropertyId }) {
           </div>
           {loading ? (
             <div className="p-10 text-center text-slate-400 text-xs">{isOwnerView ? 'Loading...' : 'Cargando...'}</div>
+          ) : loadError ? (
+            <div role="alert" className="p-10 text-center text-xs text-rose-300">
+              {isOwnerView ? 'Could not load the calendar. Please try again.' : 'No se pudo cargar el calendario. Inténtalo de nuevo.'}
+              <button type="button" onClick={fetchData} className="ml-2 underline">
+                {isOwnerView ? 'Retry' : 'Reintentar'}
+              </button>
+            </div>
           ) : (
             <div className="space-y-1">
               {weeks.map((week, weekIdx) => {
@@ -371,7 +541,7 @@ export default function CalendarView({ role, ownerPropertyId }) {
                   })
                 })
 
-                const rowHeight = Math.max(40, 24 + lanesEnd.length * 22 + 6)
+                const rowHeight = showAvailable ? 64 : Math.max(40, 24 + lanesEnd.length * 22 + 6)
 
                 return (
                   <div key={weekIdx} className="relative" style={{ minHeight: `${rowHeight}px` }}>
@@ -380,21 +550,26 @@ export default function CalendarView({ role, ownerPropertyId }) {
                         const iso = toISODate(d)
                         const isCurrentMonth = d.getMonth() === cursor.getMonth()
                         const isSelected = iso === selectedDate
+                        const dayEvents = showAvailable ? getEventsForDay(d) : null
+                        const isOccupied = dayEvents && (dayEvents.dayVisits.length > 0 || dayEvents.dayBirthdays.length > 0)
                         return (
                           <button
                             key={iso}
                             onClick={() => setSelectedDate(iso)}
+                            aria-label={showAvailable ? `${iso}: ${isOccupied ? (isOwnerView ? 'has events' : 'con eventos') : (isOwnerView ? 'available' : 'disponible')}` : undefined}
+                            aria-pressed={showAvailable ? isSelected : undefined}
                             style={{ minHeight: `${rowHeight}px` }}
-                            className={`relative rounded-xl border text-left transition-all ${
-                              isSelected ? 'border-emerald-500 bg-emerald-500/10' : 'border-slate-700/60 bg-slate-900/40 hover:bg-slate-900'
-                            } ${isCurrentMonth ? '' : 'opacity-40'}`}
+                            className={`relative rounded-xl border text-left transition-all ${showAvailable
+                              ? `${isOccupied ? 'border-slate-700 bg-slate-950 hover:bg-slate-900' : 'border-emerald-500/70 bg-emerald-500/20 hover:bg-emerald-500/30'} ${isSelected ? 'ring-2 ring-sky-400 ring-inset' : ''} ${!isCurrentMonth ? 'border-dashed' : ''}`
+                              : `${isSelected ? 'border-emerald-500 bg-emerald-500/10' : 'border-slate-700/60 bg-slate-900/40 hover:bg-slate-900'} ${isCurrentMonth ? '' : 'opacity-40'}`}`}
                           >
-                            <span className={`absolute left-1 top-1 text-sm font-bold ${iso === todayISO ? 'text-emerald-400' : 'text-slate-200'}`}>{d.getDate()}</span>
+                            <span className={`absolute left-1 top-1 text-sm font-bold ${showAvailable ? (isOccupied ? 'text-slate-500' : 'text-white') : (iso === todayISO ? 'text-emerald-400' : 'text-slate-200')}`}>{d.getDate()}</span>
+                            {showAvailable && !isOccupied && <Check aria-hidden="true" className="absolute bottom-1 right-1 h-4 w-4 text-emerald-300" />}
                           </button>
                         )
                       })}
                     </div>
-                    <div className="pointer-events-none absolute inset-x-0 z-0" style={{ top: '22px' }}>
+                    {!showAvailable && <div className="pointer-events-none absolute inset-x-0 z-0" style={{ top: '22px' }}>
                       {bars.map(bar => {
                         const leftPct = (bar.startIdx / 7) * 100
                         const widthPct = ((bar.endIdx - bar.startIdx + 1) / 7) * 100
@@ -435,7 +610,7 @@ export default function CalendarView({ role, ownerPropertyId }) {
                           </button>
                         )
                       })}
-                    </div>
+                    </div>}
                   </div>
                 )
               })}
