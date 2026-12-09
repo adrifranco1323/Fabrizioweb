@@ -92,16 +92,6 @@ export const monthlyFirestoreBackup = onSchedule({
   await startFirestoreBackup("monthly");
 });
 
-export const initialFirestoreBackup = onSchedule({
-  schedule: "every 1 minutes",
-  timeZone: "America/Costa_Rica",
-  region: "us-central1",
-  timeoutSeconds: 540,
-  maxInstances: 1,
-}, async () => {
-  await startFirestoreBackup("historical");
-});
-
 type LodgifyEvent = {
   uid: string;
   summary: string;

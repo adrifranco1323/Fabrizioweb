@@ -6,6 +6,7 @@ import { collection, getDocs, query, doc, updateDoc, deleteDoc, where } from 'fi
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage'
 import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas-pro'
+import { formatMoney } from '../utils/formatMoney'
 import { getCostaRicaDate, getCostaRicaMonthStart } from '../utils/formValues'
 import HouseSelectionNotice from './HouseSelectionNotice'
 import { getAuditChanges, getEntityAuditLogs, recordAudit } from '../utils/auditLog'
@@ -99,21 +100,28 @@ export default function Statements({ role }) {
     fetchData()
   }, [])
 
+  // Cada carga recibe un número; solo la más reciente puede actualizar el estado,
+  // así una respuesta lenta de otra casa o periodo no pisa los datos actuales.
+  const loadRequestRef = useRef(0)
   const loadFinancialData = async () => {
+    const requestId = ++loadRequestRef.current
     if (!selectedPropertyId) {
       setAllExpenseList([])
       setAllIncomeList([])
       setOpeningBalanceUSD(0)
+      setLoading(false)
       return
     }
     setLoading(true)
     try {
-      // 1. Obtener todos los gastos de la propiedad
-      const snapExpenses = await getDocs(query(collection(db, 'expenses'), where('propertyId', '==', selectedPropertyId)))
+      // 1. Obtener todos los gastos e ingresos de la propiedad
+      const [snapExpenses, snapIncome] = await Promise.all([
+        getDocs(query(collection(db, 'expenses'), where('propertyId', '==', selectedPropertyId))),
+        getDocs(query(collection(db, 'incomes'), where('propertyId', '==', selectedPropertyId))),
+      ])
+      if (requestId !== loadRequestRef.current) return
       const allExpenses = snapExpenses.docs
         .map(doc => ({ id: doc.id, ...doc.data() }))
-
-      const snapIncome = await getDocs(query(collection(db, 'incomes'), where('propertyId', '==', selectedPropertyId)))
       const allIncome = snapIncome.docs
         .map(doc => ({ id: doc.id, ...doc.data() }))
 
@@ -143,7 +151,7 @@ export default function Statements({ role }) {
     } catch (error) {
       console.error('Error al cargar transacciones:', error)
     } finally {
-      setLoading(false)
+      if (requestId === loadRequestRef.current) setLoading(false)
     }
   }
 
@@ -173,17 +181,6 @@ export default function Statements({ role }) {
 
     setEditLoading(true)
     try {
-      // Eliminar en Storage los archivos que el usuario quitó
-      for (const r of removedReceipts) {
-        if (r.path) {
-          try {
-            await deleteObject(ref(storage, r.path))
-          } catch (err) {
-            console.error('No se pudo eliminar el archivo de Storage:', err)
-          }
-        }
-      }
-
       const uploadedReceipts = []
       if (editFiles.length) {
         const folder = editingItem.type === 'income' ? 'incomes' : 'expenses'
@@ -223,6 +220,19 @@ export default function Statements({ role }) {
       }
 
       await updateDoc(docRef, payload)
+
+      // Eliminar en Storage los archivos que el usuario quitó, solo cuando el registro
+      // ya quedó guardado; si el guardado falla, los comprobantes siguen siendo válidos.
+      for (const r of removedReceipts) {
+        if (r.path) {
+          try {
+            await deleteObject(ref(storage, r.path))
+          } catch (err) {
+            console.error('No se pudo eliminar el archivo de Storage:', err)
+          }
+        }
+      }
+
       recordAudit({ action: 'update', entityType: editingItem.type === 'income' ? 'income' : 'expense', entityId: editingItem.id, entityName: payload.description, changes: getAuditChanges(originalEditingItem || editingItem, payload) })
       setEditingItem(null)
       setOriginalEditingItem(null)
@@ -529,7 +539,7 @@ export default function Statements({ role }) {
                     <td className="py-2.5 px-4 whitespace-nowrap text-slate-400">{inc.date || 'N/A'}</td>
                     <td className="py-2.5 px-4 font-semibold text-white">{inc.description}</td>
                     <td className="py-2.5 px-4 font-bold text-emerald-400">
-                      + $ {Number(inc.amountUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      + $ {formatMoney(inc.amountUSD)}
                     </td>
                     <td className="py-2.5 px-4 text-center">
                       {getReceipts(inc).length ? (
@@ -636,7 +646,7 @@ export default function Statements({ role }) {
                     <td className="py-2.5 px-4 font-semibold text-white">{exp.description}</td>
                     <td className="py-2.5 px-4 text-slate-300">{providers.find(pr => pr.id === exp.providerId)?.name || 'N/A'}</td>
                     <td className="py-2.5 px-4 font-bold text-rose-400">
-                      - $ {Number(exp.amountUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      - $ {formatMoney(exp.amountUSD)}
                     </td>
                     <td className="py-2.5 px-4 text-center">
                       {getReceipts(exp).length ? (
@@ -727,7 +737,7 @@ export default function Statements({ role }) {
                       <td className="py-2.5 px-4 whitespace-nowrap text-slate-500">{inc.date || 'N/A'}</td>
                       <td className="py-2.5 px-4 font-semibold text-slate-900">{inc.description}</td>
                       <td className="py-2.5 px-4 font-bold text-emerald-700">
-                        + $ {Number(inc.amountUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        + $ {formatMoney(inc.amountUSD)}
                       </td>
                     </tr>
                   ))}
@@ -766,7 +776,7 @@ export default function Statements({ role }) {
                       <td className="py-2.5 px-4 font-semibold text-slate-900">{exp.description}</td>
                       <td className="py-2.5 px-4 text-slate-600">{providers.find(pr => pr.id === exp.providerId)?.name || 'N/A'}</td>
                       <td className="py-2.5 px-4 font-bold text-rose-700">
-                        - $ {Number(exp.amountUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        - $ {formatMoney(exp.amountUSD)}
                       </td>
                     </tr>
                   ))}

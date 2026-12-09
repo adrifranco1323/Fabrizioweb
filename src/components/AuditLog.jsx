@@ -3,6 +3,9 @@ import { Eye, Filter, History } from 'lucide-react'
 import { collection, getDocs } from 'firebase/firestore'
 import { db } from '../firebase/config'
 import { subscribeAuditLogs } from '../utils/auditLog'
+import { formatMoney } from '../utils/formatMoney'
+
+const AMOUNT_FIELDS = new Set(['amountCRC', 'amountUSD', 'originalAmount', 'exchangeRate'])
 
 const ACTION_LABELS = {
   create: 'Creación',
@@ -32,6 +35,7 @@ function formatDate(value) {
 function formatValue(value, field, names) {
   if ((field === 'propertyId' || field === 'providerId') && value && names[value]) return names[value]
   if (value === null || value === undefined || value === '') return '—'
+  if (AMOUNT_FIELDS.has(field) && typeof value === 'number' && Number.isFinite(value)) return formatMoney(value)
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
 }

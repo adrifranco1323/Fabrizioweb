@@ -4,6 +4,7 @@ import { db } from '../firebase/config'
 import { collection, getDocs, query, where, doc, getDoc } from 'firebase/firestore'
 import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas-pro'
+import { formatMoney } from '../utils/formatMoney'
 import { getCostaRicaDate, getCostaRicaMonthStart } from '../utils/formValues'
 import {
   ArrowDownLeft, ArrowUpRight, Wallet, FileText, ExternalLink, Printer, LogOut,
@@ -75,15 +76,19 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
   }, [propertyId])
 
   useEffect(() => {
+    // Si cambian casa o fechas antes de que termine la carga, se descarta la respuesta vieja
+    let cancelled = false
     const loadFinancialData = async () => {
       if (!propertyId) return
       setLoading(true)
       try {
-        const snapExpenses = await getDocs(query(collection(db, 'expenses'), where('propertyId', '==', propertyId)))
+        const [snapExpenses, snapIncome] = await Promise.all([
+          getDocs(query(collection(db, 'expenses'), where('propertyId', '==', propertyId))),
+          getDocs(query(collection(db, 'incomes'), where('propertyId', '==', propertyId))),
+        ])
+        if (cancelled) return
         const allExpenses = snapExpenses.docs
           .map(d => ({ id: d.id, ...d.data() }))
-
-        const snapIncome = await getDocs(query(collection(db, 'incomes'), where('propertyId', '==', propertyId)))
         const allIncome = snapIncome.docs
           .map(d => ({ id: d.id, ...d.data() }))
 
@@ -110,10 +115,11 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
       } catch (error) {
         console.error('Error loading transactions:', error)
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     }
     loadFinancialData()
+    return () => { cancelled = true }
   }, [propertyId, startDate, endDate])
 
   const filterAndSortMovements = (items, type) => items
@@ -351,7 +357,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
                     <td className="py-2.5 px-4 whitespace-nowrap text-slate-400">{inc.date || 'N/A'}</td>
                     <td className="py-2.5 px-4 font-semibold text-white">{inc.description}</td>
                     <td className="py-2.5 px-4 font-bold text-emerald-400">
-                      + $ {Number(inc.amountUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      + $ {formatMoney(inc.amountUSD)}
                     </td>
                     <td className="py-2.5 px-4 text-center">
                       {renderReceipts(inc)}
@@ -414,7 +420,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
                     <td className="py-2.5 px-4 font-semibold text-white">{exp.description}</td>
                     <td className="py-2.5 px-4 text-slate-300">{providers.find(pr => pr.id === exp.providerId)?.name || 'N/A'}</td>
                     <td className="py-2.5 px-4 font-bold text-rose-400">
-                      - $ {Number(exp.amountUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      - $ {formatMoney(exp.amountUSD)}
                     </td>
                     <td className="py-2.5 px-4 text-center">
                       {renderReceipts(exp)}
@@ -502,7 +508,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
                       <td className="py-2.5 px-4 whitespace-nowrap text-slate-500">{inc.date || 'N/A'}</td>
                       <td className="py-2.5 px-4 font-semibold text-slate-900">{inc.description}</td>
                       <td className="py-2.5 px-4 font-bold text-emerald-700">
-                        + $ {Number(inc.amountUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        + $ {formatMoney(inc.amountUSD)}
                       </td>
                     </tr>
                   ))}
@@ -541,7 +547,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
                       <td className="py-2.5 px-4 font-semibold text-slate-900">{exp.description}</td>
                       <td className="py-2.5 px-4 text-slate-600">{providers.find(pr => pr.id === exp.providerId)?.name || 'N/A'}</td>
                       <td className="py-2.5 px-4 font-bold text-rose-700">
-                        - $ {Number(exp.amountUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        - $ {formatMoney(exp.amountUSD)}
                       </td>
                     </tr>
                   ))}

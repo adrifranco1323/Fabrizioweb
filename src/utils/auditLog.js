@@ -14,9 +14,16 @@ export function subscribeAuditLogs(onData, onError) {
 
 export async function getEntityAuditLogs(entityId, entityType) {
   try {
-    const snap = await getDocs(query(collection(db, COLLECTION), where('entityId', '==', entityId)))
-    return snap.docs.map(toLog).filter(log => log.entityType === entityType).sort(byDateDesc)
-  } catch {
+    // Filtrar por entityType en la consulta: las reglas solo dejan a la asistente leer
+    // logs de income/expense, y Firestore rechaza consultas que podrían devolver otros.
+    const snap = await getDocs(query(
+      collection(db, COLLECTION),
+      where('entityId', '==', entityId),
+      where('entityType', '==', entityType),
+    ))
+    return snap.docs.map(toLog).sort(byDateDesc)
+  } catch (error) {
+    console.error('No se pudo cargar el historial:', error)
     return []
   }
 }
