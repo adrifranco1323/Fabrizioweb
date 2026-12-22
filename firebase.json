@@ -1,20 +1,12 @@
 {
-  "emulators": {
-    "dataconnect": {
-      "dataDir": "dataconnect/.dataconnect/pgliteData"
-    }
-  },
-  "dataconnect": {
-    "source": "dataconnect"
-  },
   "functions": {
     "source": "functions"
   },
   "firestore": {
     "database": "fabriziodb",
     "location": "nam5",
-    "rules": "a",
-    "indexes": "b"
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
   },
   "storage": {
     "rules": "storage.rules"

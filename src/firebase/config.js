@@ -1,7 +1,6 @@
 import { initializeApp, getApps } from "firebase/app";
 import { getAuth } from "firebase/auth";
 import { getFirestore } from "firebase/firestore";
-import { getStorage } from "firebase/storage";
 import { getFunctions } from "firebase/functions";
 
 const firebaseConfig = {
@@ -14,11 +13,10 @@ const firebaseConfig = {
   measurementId: "G-9567Y2NLKM"
 };
 
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
 export const db = getFirestore(app, "fabriziodb"); // Conexión explícita
-export const storage = getStorage(app);
 export const functions = getFunctions(app);
 
 // Segunda instancia de Firebase usada solo para crear usuarios nuevos sin

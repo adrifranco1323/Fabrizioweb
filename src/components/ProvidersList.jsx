@@ -1,9 +1,15 @@
 import { useState, useEffect } from 'react'
 import { db } from '../firebase/config'
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, setDoc } from 'firebase/firestore'
-import { Users, Plus, Edit2, Trash2, X, Search } from 'lucide-react'
+import { Plus, Edit2, Trash2, X, Search } from 'lucide-react'
 import { normalizeComparable } from '../utils/formValues'
 import { getAuditChanges, recordAudit } from '../utils/auditLog'
+
+async function loadProviders() {
+  const snap = await getDocs(collection(db, 'providers'))
+  const list = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+  return list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' }))
+}
 
 export default function ProvidersList({ role }) {
   const [providers, setProviders] = useState([])
@@ -20,14 +26,17 @@ export default function ProvidersList({ role }) {
   const [phone, setPhone] = useState('')
   const [email, setEmail] = useState('')
 
-  const fetchProviders = async () => {
-    const snap = await getDocs(collection(db, 'providers'))
-    const list = snap.docs.map(d => ({ id: d.id, ...d.data() }))
-    list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' }))
-    setProviders(list)
-  }
+  const fetchProviders = () => loadProviders()
+    .then(setProviders)
+    .catch(error => console.error('Error al cargar proveedores:', error))
 
-  useEffect(() => { fetchProviders() }, [])
+  useEffect(() => {
+    let cancelled = false
+    loadProviders()
+      .then(list => { if (!cancelled) setProviders(list) })
+      .catch(error => console.error('Error al cargar proveedores:', error))
+    return () => { cancelled = true }
+  }, [])
 
   const handleOpenCreate = () => {
     setEditingId(null)

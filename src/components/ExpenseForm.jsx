@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'react'
-import { db, storage } from '../firebase/config'
+import { db } from '../firebase/config'
+import { storage } from '../firebase/storage'
 import { collection, addDoc, serverTimestamp, getDocs } from 'firebase/firestore'
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage'
 import { Receipt, Upload, Check, ArrowDownLeft, Calendar, X } from 'lucide-react'
 import { getCostaRicaDate } from '../utils/formValues'
 import HouseSelectionNotice from './HouseSelectionNotice'
 import { getAuditChanges, recordAudit } from '../utils/auditLog'
+import { formatMoney } from '../utils/formatMoney'
 
 export default function ExpenseForm({ onExpenseAdded }) {
   const [movementType, setMovementType] = useState('expense')
@@ -293,7 +295,7 @@ export default function ExpenseForm({ onExpenseAdded }) {
           </div>
           <div className="text-right">
             <div>Total Colones: <span className="font-bold text-emerald-400">₡ {calculatedCRC.toLocaleString('es-CR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>
-            <div>Total Dólares: <span className="font-bold text-emerald-400">$ {calculatedUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD</span></div>
+            <div>Total Dólares: <span className="font-bold text-emerald-400">$ {formatMoney(calculatedUSD)} USD</span></div>
           </div>
         </div>
         )}

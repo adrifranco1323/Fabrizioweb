@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import SharedAccountPdfTemplate, { exportElementToPdf } from './SharedAccountPdf'
+import SharedAccountPdfTemplate from './SharedAccountPdf'
+import { exportElementToPdf } from '../utils/pdf'
 import { db } from '../firebase/config'
 import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore'
 import DateRangePicker from './DateRangePicker'
 import { getCostaRicaDate, getCostaRicaMonthStart } from '../utils/formValues'
 import { computeAccountStatement } from '../utils/sharedAccounts'
 import { ArrowDownLeft, ArrowUpRight, ExternalLink, FileText, Home, Printer, Wallet } from 'lucide-react'
+import { formatMoney } from '../utils/formatMoney'
 
-const money = value => Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const signed = value => `${value >= 0 ? '+' : '-'} $ ${money(Math.abs(value))}`
+const signed = value => `${value >= 0 ? '+' : '-'} $ ${formatMoney(Math.abs(value))}`
 
 function getReceipts(item) {
   if (item.receipts?.length) return item.receipts
@@ -182,7 +183,7 @@ export default function OwnerAccountStatementView({ accountId }) {
                   <td className="p-3 text-slate-300">{income.date || '—'}</td>
                   <td className="p-3 text-slate-300">{income.accountId ? 'Shared account' : nameOf(income.propertyId)}</td>
                   <td className="p-3 text-white">{income.description}</td>
-                  <td className="p-3 text-right font-semibold text-emerald-400">+ $ {money(income.amountUSD)}</td>
+                  <td className="p-3 text-right font-semibold text-emerald-400">+ $ {formatMoney(income.amountUSD)}</td>
                   <td className="p-3 text-right"><Receipts item={income} /></td>
                 </tr>
               ))}
@@ -200,7 +201,7 @@ export default function OwnerAccountStatementView({ accountId }) {
           <div key={group.propertyId} className="border-b border-slate-700 last:border-b-0">
             <div className="flex items-center justify-between bg-slate-900/50 px-4 py-2.5">
               <span className="flex items-center gap-2 text-xs font-bold text-white"><Home className="h-3.5 w-3.5 text-amber-300" /> {nameOf(group.propertyId)}</span>
-              <span className="text-xs font-bold text-rose-400">- $ {money(group.totalUSD)}</span>
+              <span className="text-xs font-bold text-rose-400">- $ {formatMoney(group.totalUSD)}</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
@@ -209,7 +210,7 @@ export default function OwnerAccountStatementView({ accountId }) {
                     <tr key={expense.id}>
                       <td className="w-28 px-4 py-2 text-slate-400">{expense.date || '—'}</td>
                       <td className="px-4 py-2 text-slate-200">{expense.description || 'Expense'}</td>
-                      <td className="px-4 py-2 text-right text-rose-400">- $ {money(expense.amountUSD)}</td>
+                      <td className="px-4 py-2 text-right text-rose-400">- $ {formatMoney(expense.amountUSD)}</td>
                       <td className="px-4 py-2 text-right"><Receipts item={expense} /></td>
                     </tr>
                   ))}
@@ -221,7 +222,7 @@ export default function OwnerAccountStatementView({ accountId }) {
         ))}
         <div className="flex items-center justify-between border-t border-slate-700 bg-slate-900/70 px-4 py-3 text-xs font-bold">
           <span className="text-slate-300">Total expenses</span>
-          <span className="text-rose-400">- $ {money(statement.totalExpenseUSD)}</span>
+          <span className="text-rose-400">- $ {formatMoney(statement.totalExpenseUSD)}</span>
         </div>
       </section>
     </div>

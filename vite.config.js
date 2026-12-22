@@ -7,6 +7,22 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
+    build: {
+      rolldownOptions: {
+        output: {
+          // Firebase (sin Storage, que se carga aparte) y React en archivos propios: cambian poco, así el navegador los mantiene
+          // en caché cuando se publica una nueva versión de la app.
+          codeSplitting: {
+            groups: [
+              { name: 'firebase', test: /node_modules[\\/](@firebase|firebase)[\\/](?!storage)/ },
+              { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            ],
+          },
+        },
+      },
+      // Firebase (auth + Firestore) ocupa ~650 KB y se necesita desde el inicio de sesión
+      chunkSizeWarningLimit: 700,
+    },
     plugins: [
       react(),
       tailwindcss(),

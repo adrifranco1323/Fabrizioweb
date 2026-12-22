@@ -1,9 +1,15 @@
 import { useState, useEffect } from 'react'
 import { db } from '../firebase/config'
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, query, orderBy } from 'firebase/firestore'
-import { Contact, Plus, Edit2, Trash2, X, Car, Search } from 'lucide-react'
+import { Plus, Edit2, Trash2, X, Car, Search } from 'lucide-react'
 import { normalizeComparable } from '../utils/formValues'
 import { getAuditChanges, recordAudit } from '../utils/auditLog'
+
+// Clientes ordenados alfabéticamente por nombre
+async function loadClients() {
+  const snap = await getDocs(query(collection(db, 'clients'), orderBy('firstName', 'asc')))
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }))
+}
 
 export default function ClientsList() {
   const [clients, setClients] = useState([])
@@ -20,14 +26,17 @@ export default function ClientsList() {
   const [lp, setLp] = useState('')
   const [cars, setCars] = useState('')
 
-  const fetchClients = async () => {
-    // Ordenado alfabéticamente por nombre
-    const q = query(collection(db, 'clients'), orderBy('firstName', 'asc'))
-    const snap = await getDocs(q)
-    setClients(snap.docs.map(d => ({ id: d.id, ...d.data() })))
-  }
+  const fetchClients = () => loadClients()
+    .then(setClients)
+    .catch(error => console.error('Error al cargar clientes:', error))
 
-  useEffect(() => { fetchClients() }, [])
+  useEffect(() => {
+    let cancelled = false
+    loadClients()
+      .then(list => { if (!cancelled) setClients(list) })
+      .catch(error => console.error('Error al cargar clientes:', error))
+    return () => { cancelled = true }
+  }, [])
 
   const handleOpenCreate = () => {
     setEditingId(null)

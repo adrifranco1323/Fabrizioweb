@@ -46,6 +46,12 @@ export default function DateRangePicker({ startDate, endDate, onChange, locale =
   const [view, setView] = useState({ y: initial.y, m: initial.m })
   const rootRef = useRef(null)
 
+  const close = () => {
+    setOpen(false)
+    setPendingStart(null)
+    setHover(null)
+  }
+
   useEffect(() => {
     if (!open) return
     const onDown = (e) => {
@@ -54,12 +60,6 @@ export default function DateRangePicker({ startDate, endDate, onChange, locale =
     document.addEventListener('pointerdown', onDown)
     return () => document.removeEventListener('pointerdown', onDown)
   }, [open])
-
-  const close = () => {
-    setOpen(false)
-    setPendingStart(null)
-    setHover(null)
-  }
 
   const toggle = () => {
     if (open) return close()

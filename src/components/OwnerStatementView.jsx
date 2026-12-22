@@ -1,10 +1,11 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { db } from '../firebase/config'
 import { collection, getDocs, query, where, doc, getDoc } from 'firebase/firestore'
-import jsPDF from 'jspdf'
-import html2canvas from 'html2canvas-pro'
+import { exportElementToPdf } from '../utils/pdf'
 import { formatMoney } from '../utils/formatMoney'
+import SortHeader from './SortHeader'
+import { computePropertyStatement } from '../utils/statement'
 import { getCostaRicaDate, getCostaRicaMonthStart } from '../utils/formValues'
 import {
   ArrowDownLeft, ArrowUpRight, Wallet, FileText, ExternalLink, Printer, LogOut,
@@ -26,10 +27,8 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
   const [sortDirection, setSortDirection] = useState('asc')
   const [providerMenuPosition, setProviderMenuPosition] = useState(null)
 
-  const [allIncomeList, setAllIncomeList] = useState([])
-  const [allExpenseList, setAllExpenseList] = useState([])
-  const [openingBalanceUSD, setOpeningBalanceUSD] = useState(0)
-  const [loading, setLoading] = useState(false)
+  // Todos los movimientos de la casa; el periodo se calcula en memoria
+  const [movements, setMovements] = useState({ propertyId: '', incomes: [], expenses: [] })
   const [generatingPdf, setGeneratingPdf] = useState(false)
   const pdfTemplateRef = useRef(null)
 
@@ -75,52 +74,35 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
     fetchPropertyInfo()
   }, [propertyId])
 
+  // Si cambia la casa antes de terminar la carga, la respuesta vieja se descarta
   useEffect(() => {
-    // Si cambian casa o fechas antes de que termine la carga, se descarta la respuesta vieja
+    if (!propertyId) return
     let cancelled = false
-    const loadFinancialData = async () => {
-      if (!propertyId) return
-      setLoading(true)
-      try {
-        const [snapExpenses, snapIncome] = await Promise.all([
-          getDocs(query(collection(db, 'expenses'), where('propertyId', '==', propertyId))),
-          getDocs(query(collection(db, 'incomes'), where('propertyId', '==', propertyId))),
-        ])
+    const byProperty = name => getDocs(query(collection(db, name), where('propertyId', '==', propertyId)))
+    Promise.all([byProperty('incomes'), byProperty('expenses')])
+      .then(([incomeSnap, expenseSnap]) => {
         if (cancelled) return
-        const allExpenses = snapExpenses.docs
-          .map(d => ({ id: d.id, ...d.data() }))
-        const allIncome = snapIncome.docs
-          .map(d => ({ id: d.id, ...d.data() }))
-
-        const filteredExp = allExpenses.filter(e => {
-          if (!e.date) return true
-          return e.date >= startDate && e.date <= endDate
-        }).sort((a, b) => new Date(a.date) - new Date(b.date))
-
-        const filteredInc = allIncome.filter(i => {
-          if (!i.date) return true
-          return i.date >= startDate && i.date <= endDate
-        }).sort((a, b) => new Date(a.date) - new Date(b.date))
-
-        setAllExpenseList(filteredExp)
-        setAllIncomeList(filteredInc)
-
-        const priorIncomeUSD = allIncome
-          .filter(i => i.date && i.date < startDate)
-          .reduce((acc, curr) => acc + (Number(curr.amountUSD) || 0), 0)
-        const priorExpenseUSD = allExpenses
-          .filter(e => e.date && e.date < startDate)
-          .reduce((acc, curr) => acc + (Number(curr.amountUSD) || 0), 0)
-        setOpeningBalanceUSD(priorIncomeUSD - priorExpenseUSD)
-      } catch (error) {
+        setMovements({
+          propertyId,
+          incomes: incomeSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+          expenses: expenseSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+        })
+      })
+      .catch(error => {
         console.error('Error loading transactions:', error)
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    loadFinancialData()
+        if (!cancelled) setMovements({ propertyId, incomes: [], expenses: [] })
+      })
     return () => { cancelled = true }
-  }, [propertyId, startDate, endDate])
+  }, [propertyId])
+
+  const loading = Boolean(propertyId) && movements.propertyId !== propertyId
+  const statement = useMemo(() => {
+    const current = movements.propertyId === propertyId ? movements : { incomes: [], expenses: [] }
+    return computePropertyStatement({ incomes: current.incomes, expenses: current.expenses, startDate, endDate })
+  }, [movements, propertyId, startDate, endDate])
+  const allIncomeList = statement.periodIncomes
+  const allExpenseList = statement.periodExpenses
+  const openingBalanceUSD = statement.openingBalanceUSD
 
   const filterAndSortMovements = (items, type) => items
     .filter(item => type !== 'expense' || selectedProviderIds.length === 0 || selectedProviderIds.includes(item.providerId))
@@ -160,23 +142,6 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
     })
   }
 
-  const SortHeader = ({ field, children, className = '' }) => {
-    const isActive = sortField === field
-    const DirectionIcon = isActive ? (sortDirection === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown
-    return (
-      <th className={`py-2.5 px-4 ${className}`}>
-        <button
-          type="button"
-          onClick={() => toggleSort(field)}
-          className="inline-flex items-center gap-1.5 hover:text-white"
-          aria-label={`Sort by ${children}, ${isActive && sortDirection === 'asc' ? 'descending' : 'ascending'}`}
-        >
-          {children}
-          <DirectionIcon className={`h-3.5 w-3.5 ${isActive ? 'text-emerald-400' : 'text-slate-500'}`} />
-        </button>
-      </th>
-    )
-  }
 
   const totalIncomeUSD = incomeList.reduce((acc, curr) => acc + (Number(curr.amountUSD) || 0), 0)
   const totalExpenseUSD = expenseList.reduce((acc, curr) => acc + (Number(curr.amountUSD) || 0), 0)
@@ -187,33 +152,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
     if (!pdfTemplateRef.current) return
     setGeneratingPdf(true)
     try {
-      const canvas = await html2canvas(pdfTemplateRef.current, {
-        scale: 2,
-        backgroundColor: '#ffffff',
-        useCORS: true
-      })
-      const imgData = canvas.toDataURL('image/png')
-      const pdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' })
-      const pageWidth = pdf.internal.pageSize.getWidth()
-      const pageHeight = pdf.internal.pageSize.getHeight()
-      const imgWidth = pageWidth
-      const imgHeight = (canvas.height * imgWidth) / canvas.width
-
-      let heightLeft = imgHeight
-      let position = 0
-
-      pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight)
-      heightLeft -= pageHeight
-
-      while (heightLeft > 0) {
-        position = heightLeft - imgHeight
-        pdf.addPage()
-        pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight)
-        heightLeft -= pageHeight
-      }
-
-      const fileName = `Account_Statement_${(property?.name || 'Property').replace(/\s+/g, '_')}_${startDate}_to_${endDate}.pdf`
-      pdf.save(fileName)
+      await exportElementToPdf(pdfTemplateRef.current, `Account_Statement_${(property?.name || 'Property').replace(/\s+/g, '_')}_${startDate}_to_${endDate}.pdf`)
     } catch (error) {
       console.error('Error generating PDF:', error)
       alert('Could not generate the PDF.')
@@ -278,7 +217,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
             <span className="text-[11px] font-medium uppercase tracking-wider">Opening Balance</span>
           </div>
           <div className={`text-lg font-black whitespace-nowrap ${openingBalanceUSD >= 0 ? 'text-slate-100' : 'text-rose-400'}`}>
-            {openingBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(openingBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {openingBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(openingBalanceUSD))}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">Balance before {startDate}</span>
         </div>
@@ -289,7 +228,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
             <span className="text-[11px] font-medium uppercase tracking-wider">Income for the Period</span>
           </div>
           <div className="text-lg font-black whitespace-nowrap text-emerald-400">
-            + $ {totalIncomeUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            + $ {formatMoney(totalIncomeUSD)}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">{incomeList.length} deposits recorded</span>
         </div>
@@ -300,7 +239,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
             <span className="text-[11px] font-medium uppercase tracking-wider">Expenses for the Period</span>
           </div>
           <div className="text-lg font-black whitespace-nowrap text-rose-400">
-            - $ {totalExpenseUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            - $ {formatMoney(totalExpenseUSD)}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">{expenseList.length} paid receipts</span>
         </div>
@@ -311,7 +250,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
             <span className="text-[11px] font-medium uppercase tracking-wider">Net Balance for the Period</span>
           </div>
           <div className={`text-lg font-black whitespace-nowrap ${netPeriodBalanceUSD >= 0 ? 'text-amber-400' : 'text-rose-400'}`}>
-            {netPeriodBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(netPeriodBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {netPeriodBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(netPeriodBalanceUSD))}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">Income minus expenses for the period</span>
         </div>
@@ -322,7 +261,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
             <span className="text-[11px] font-medium uppercase tracking-wider">Accumulated Balance</span>
           </div>
           <div className={`text-lg font-black whitespace-nowrap ${accumulatedBalanceUSD >= 0 ? 'text-cyan-400' : 'text-rose-400'}`}>
-            {accumulatedBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(accumulatedBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {accumulatedBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(accumulatedBalanceUSD))}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">Balance carried forward through {endDate}</span>
         </div>
@@ -345,9 +284,9 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
             <table className="w-full text-left text-xs text-slate-300">
               <thead className="bg-slate-900/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-700">
                 <tr>
-                  <SortHeader field="date">Date</SortHeader>
-                  <SortHeader field="description">Description</SortHeader>
-                  <SortHeader field="amount">Amount ($ USD)</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="date">Date</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="description">Description</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="amount">Amount ($ USD)</SortHeader>
                   <th className="py-2.5 px-4 text-center">Receipt</th>
                 </tr>
               </thead>
@@ -387,8 +326,8 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
             <table className="w-full text-left text-xs text-slate-300">
               <thead className="bg-slate-900/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-700">
                 <tr>
-                  <SortHeader field="date">Date</SortHeader>
-                  <SortHeader field="description">Details</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="date">Date</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="description">Details</SortHeader>
                   <th className="py-2.5 px-4">
                     <div className="inline-flex items-center gap-1.5">
                       <button type="button" onClick={() => toggleSort('provider')} className="inline-flex items-center gap-1.5 hover:text-white">
@@ -409,7 +348,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
                       </button>
                     </div>
                   </th>
-                  <SortHeader field="amount">Amount ($ USD)</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="amount">Amount ($ USD)</SortHeader>
                   <th className="py-2.5 px-4 text-center">Receipt</th>
                 </tr>
               </thead>
@@ -520,7 +459,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
                   <tr className="bg-slate-50 border-t-2 border-slate-200">
                     <td colSpan={2} className="py-2.5 px-4 font-bold text-slate-700 text-right">Total Income</td>
                     <td className="py-2.5 px-4 font-black text-emerald-700">
-                      + $ {totalIncomeUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      + $ {formatMoney(totalIncomeUSD)}
                     </td>
                   </tr>
                 </tfoot>
@@ -559,7 +498,7 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
                   <tr className="bg-slate-50 border-t-2 border-slate-200">
                     <td colSpan={3} className="py-2.5 px-4 font-bold text-slate-700 text-right">Total Expenses</td>
                     <td className="py-2.5 px-4 font-black text-rose-700">
-                      - $ {totalExpenseUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      - $ {formatMoney(totalExpenseUSD)}
                     </td>
                   </tr>
                 </tfoot>
@@ -570,31 +509,31 @@ export default function OwnerStatementView({ propertyId, onLogout, hideLogout = 
               <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-center">
                 <div className="flex h-8 items-center justify-center text-[10px] font-medium uppercase tracking-wider text-slate-500 mb-2">Opening Balance</div>
                 <div className={`text-base font-black whitespace-nowrap ${openingBalanceUSD >= 0 ? 'text-slate-700' : 'text-rose-600'}`}>
-                  {openingBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(openingBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {openingBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(openingBalanceUSD))}
                 </div>
               </div>
               <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-center">
                 <div className="flex h-8 items-center justify-center text-[10px] font-medium uppercase tracking-wider text-slate-500 mb-2">Income for the Period</div>
                 <div className="text-base font-black whitespace-nowrap text-emerald-600">
-                  + $ {totalIncomeUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  + $ {formatMoney(totalIncomeUSD)}
                 </div>
               </div>
               <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-center">
                 <div className="flex h-8 items-center justify-center text-[10px] font-medium uppercase tracking-wider text-slate-500 mb-2">Expenses for the Period</div>
                 <div className="text-base font-black whitespace-nowrap text-rose-600">
-                  - $ {totalExpenseUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  - $ {formatMoney(totalExpenseUSD)}
                 </div>
               </div>
               <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-center">
                 <div className="flex h-8 items-center justify-center text-[10px] font-medium uppercase tracking-wider text-slate-500 mb-2">Net Balance</div>
                 <div className={`text-base font-black whitespace-nowrap ${netPeriodBalanceUSD >= 0 ? 'text-amber-600' : 'text-rose-600'}`}>
-                  {netPeriodBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(netPeriodBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {netPeriodBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(netPeriodBalanceUSD))}
                 </div>
               </div>
               <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-center">
                 <div className="flex h-8 items-center justify-center text-[10px] font-medium uppercase tracking-wider text-slate-500 mb-2">Accumulated Balance</div>
                 <div className={`text-base font-black whitespace-nowrap ${accumulatedBalanceUSD >= 0 ? 'text-cyan-600' : 'text-rose-600'}`}>
-                  {accumulatedBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(accumulatedBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {accumulatedBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(accumulatedBalanceUSD))}
                 </div>
               </div>
             </div>

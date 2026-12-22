@@ -2,15 +2,17 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
+    // Administrador principal (por UID, por si aún no tiene el rol en sus claims),
+    // administradores y asistentes. Mismo criterio que firestore.rules.
+    function canManageFiles() {
+      return request.auth != null
+        && (request.auth.uid == 'Z1bcROoshfhExCgPhD1FWS8zDDp1'
+          || request.auth.token.role == 'admin'
+          || request.auth.token.role == 'assistant');
+    }
+
     match /{allPaths=**} {
-      allow read: if request.auth != null
-        && (request.auth.uid == 'Z1bcROoshfhExCgPhD1FWS8zDDp1'
-          || request.auth.token.role == 'admin'
-          || request.auth.token.role == 'assistant');
-      allow write: if request.auth != null
-        && (request.auth.uid == 'Z1bcROoshfhExCgPhD1FWS8zDDp1'
-          || request.auth.token.role == 'admin'
-          || request.auth.token.role == 'assistant');
+      allow read, write: if canManageFiles();
     }
   }
 }

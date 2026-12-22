@@ -1,12 +1,14 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import DateRangePicker from './DateRangePicker'
 import { createPortal } from 'react-dom'
-import { db, storage } from '../firebase/config'
+import { db } from '../firebase/config'
+import { storage } from '../firebase/storage'
 import { collection, getDocs, query, doc, updateDoc, deleteDoc, where } from 'firebase/firestore'
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage'
-import jsPDF from 'jspdf'
-import html2canvas from 'html2canvas-pro'
+import { exportElementToPdf } from '../utils/pdf'
 import { formatMoney } from '../utils/formatMoney'
+import SortHeader from './SortHeader'
+import { computePropertyStatement } from '../utils/statement'
 import { getCostaRicaDate, getCostaRicaMonthStart } from '../utils/formValues'
 import HouseSelectionNotice from './HouseSelectionNotice'
 import { getAuditChanges, getEntityAuditLogs, recordAudit } from '../utils/auditLog'
@@ -24,6 +26,13 @@ function getSavedRate(item) {
   const usd = Number(item.amountUSD)
   if (crc > 0 && usd > 0) return Math.round(crc / usd)
   return 440
+}
+
+async function loadSortedByName(collectionName) {
+  const snap = await getDocs(collection(db, collectionName))
+  return snap.docs
+    .map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' }))
 }
 
 export default function Statements({ role }) {
@@ -44,10 +53,9 @@ export default function Statements({ role }) {
   const [providerMenuPosition, setProviderMenuPosition] = useState(null)
 
   // Datos
-  const [allIncomeList, setAllIncomeList] = useState([])
-  const [allExpenseList, setAllExpenseList] = useState([])
-  const [openingBalanceUSD, setOpeningBalanceUSD] = useState(0)
-  const [loading, setLoading] = useState(false)
+  // Todos los movimientos de la casa cargada; el periodo se calcula en memoria
+  const [movements, setMovements] = useState({ key: '', propertyId: '', incomes: [], expenses: [] })
+  const [reloadKey, setReloadKey] = useState(0)
   const [generatingPdf, setGeneratingPdf] = useState(false)
   const pdfTemplateRef = useRef(null)
 
@@ -76,88 +84,57 @@ export default function Statements({ role }) {
     })
   }
 
-  const fetchData = async () => {
-    try {
-      const propSnap = await getDocs(collection(db, 'propertyStatementDirectory'))
-      const propList = propSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }))
-      propList.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' }))
-      setProperties(propList)
-
-      try {
-        const provSnap = await getDocs(collection(db, 'providerDirectory'))
-        const provList = provSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }))
-        provList.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' }))
-        setProviders(provList)
-      } catch (e) {
-        console.log('No providers collection yet')
-      }
-    } catch (error) {
-      console.error('Error al cargar datos:', error)
-    }
-  }
-
+  // Casas y proveedores para los filtros. Cada lista se carga por separado para que
+  // un fallo en proveedores no impida ver los estados de cuenta.
   useEffect(() => {
-    fetchData()
+    let cancelled = false
+    loadSortedByName('propertyStatementDirectory')
+      .then(list => { if (!cancelled) setProperties(list) })
+      .catch(error => console.error('Error al cargar casas:', error))
+    loadSortedByName('providerDirectory')
+      .then(list => { if (!cancelled) setProviders(list) })
+      .catch(error => console.warn('No se pudo cargar la lista de proveedores:', error))
+    return () => { cancelled = true }
   }, [])
 
-  // Cada carga recibe un número; solo la más reciente puede actualizar el estado,
-  // así una respuesta lenta de otra casa o periodo no pisa los datos actuales.
-  const loadRequestRef = useRef(0)
-  const loadFinancialData = async () => {
-    const requestId = ++loadRequestRef.current
-    if (!selectedPropertyId) {
-      setAllExpenseList([])
-      setAllIncomeList([])
-      setOpeningBalanceUSD(0)
-      setLoading(false)
-      return
-    }
-    setLoading(true)
-    try {
-      // 1. Obtener todos los gastos e ingresos de la propiedad
-      const [snapExpenses, snapIncome] = await Promise.all([
-        getDocs(query(collection(db, 'expenses'), where('propertyId', '==', selectedPropertyId))),
-        getDocs(query(collection(db, 'incomes'), where('propertyId', '==', selectedPropertyId))),
-      ])
-      if (requestId !== loadRequestRef.current) return
-      const allExpenses = snapExpenses.docs
-        .map(doc => ({ id: doc.id, ...doc.data() }))
-      const allIncome = snapIncome.docs
-        .map(doc => ({ id: doc.id, ...doc.data() }))
+  const loadKey = `${selectedPropertyId}:${reloadKey}`
+  const reloadFinancialData = () => setReloadKey(key => key + 1)
 
-      // 3. FILTRAR MOVIMIENTOS DEL PERIODO (Entre startDate y endDate)
-      const filteredExp = allExpenses.filter(e => {
-        if (!e.date) return true
-        return e.date >= startDate && e.date <= endDate
-      }).sort((a, b) => new Date(a.date) - new Date(b.date))
-
-      const filteredInc = allIncome.filter(i => {
-        if (!i.date) return true
-        return i.date >= startDate && i.date <= endDate
-      }).sort((a, b) => new Date(a.date) - new Date(b.date))
-
-      setAllExpenseList(filteredExp)
-      setAllIncomeList(filteredInc)
-
-      // 4. Saldo acumulado: movimientos anteriores al periodo + balance neto del periodo
-      const priorIncomeUSD = allIncome
-        .filter(i => i.date && i.date < startDate)
-        .reduce((acc, curr) => acc + (Number(curr.amountUSD) || 0), 0)
-      const priorExpenseUSD = allExpenses
-        .filter(e => e.date && e.date < startDate)
-        .reduce((acc, curr) => acc + (Number(curr.amountUSD) || 0), 0)
-      setOpeningBalanceUSD(priorIncomeUSD - priorExpenseUSD)
-
-    } catch (error) {
-      console.error('Error al cargar transacciones:', error)
-    } finally {
-      if (requestId === loadRequestRef.current) setLoading(false)
-    }
-  }
-
+  // Descarga ingresos y gastos de la casa. Si cambia la casa antes de terminar,
+  // la respuesta vieja se descarta (cancelled) y nunca se muestra.
   useEffect(() => {
-    loadFinancialData()
-  }, [selectedPropertyId, startDate, endDate, properties])
+    if (!selectedPropertyId) return
+    let cancelled = false
+    const byProperty = name => getDocs(query(collection(db, name), where('propertyId', '==', selectedPropertyId)))
+    Promise.all([byProperty('incomes'), byProperty('expenses')])
+      .then(([incomeSnap, expenseSnap]) => {
+        if (cancelled) return
+        setMovements({
+          key: loadKey,
+          propertyId: selectedPropertyId,
+          incomes: incomeSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+          expenses: expenseSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+        })
+      })
+      .catch(error => {
+        console.error('Error al cargar transacciones:', error)
+        if (!cancelled) setMovements({ key: loadKey, propertyId: selectedPropertyId, incomes: [], expenses: [] })
+      })
+    return () => { cancelled = true }
+  }, [selectedPropertyId, loadKey])
+
+  const loading = Boolean(selectedPropertyId) && movements.key !== loadKey
+  const statement = useMemo(() => {
+    const current = movements.propertyId === selectedPropertyId ? movements : { incomes: [], expenses: [] }
+    return computePropertyStatement({ incomes: current.incomes, expenses: current.expenses, startDate, endDate })
+  }, [movements, selectedPropertyId, startDate, endDate])
+  const allIncomeList = statement.periodIncomes
+  const allExpenseList = statement.periodExpenses
+  const openingBalanceUSD = statement.openingBalanceUSD
+  const undatedMovements = useMemo(() => [
+    ...statement.undatedIncomes.map(item => ({ ...item, type: 'income' })),
+    ...statement.undatedExpenses.map(item => ({ ...item, type: 'expense' })),
+  ], [statement])
 
   // Eliminar Movimiento
   const handleDelete = async (id, type) => {
@@ -166,7 +143,7 @@ export default function Statements({ role }) {
       try {
         await deleteDoc(doc(db, collectionName, id))
         recordAudit({ action: 'delete', entityType: type === 'income' ? 'income' : 'expense', entityId: id, entityName: type === 'income' ? 'Ingreso' : 'Gasto' })
-        loadFinancialData()
+        reloadFinancialData()
       } catch (error) {
         console.error('Error al eliminar:', error)
         alert('The record could not be deleted.')
@@ -238,7 +215,7 @@ export default function Statements({ role }) {
       setOriginalEditingItem(null)
       setEditFiles([])
       setRemovedReceipts([])
-      loadFinancialData()
+      reloadFinancialData()
     } catch (error) {
       console.error('Error al actualizar:', error)
       alert('Error saving changes.')
@@ -247,20 +224,42 @@ export default function Statements({ role }) {
     }
   }
 
+  // Abre el editor de un movimiento con los valores por defecto según su tipo
+  const openEditor = (movement, type) => {
+    const isIncome = type === 'income'
+    const item = {
+      currency: movement.currency || (isIncome ? 'USD' : 'CRC'),
+      originalAmount: movement.originalAmount || (isIncome ? movement.amountUSD : movement.amountCRC) || '',
+      ...(isIncome ? {} : { providerId: movement.providerId || '' }),
+      propertyId: movement.propertyId || selectedPropertyId,
+      ...movement,
+      type,
+      exchangeRate: getSavedRate(movement),
+      receipts: getReceipts(movement),
+    }
+    setEditingItem(item)
+    setOriginalEditingItem(structuredClone(item))
+    setEditFiles([])
+    setRemovedReceipts([])
+  }
+
   const selectedProperty = properties.find(p => p.id === selectedPropertyId)
   const selectedOwnerName = selectedProperty?.ownerName || 'No owner assigned'
-  const [editingAuditLogs, setEditingAuditLogs] = useState([])
+  // Historial del movimiento en edición. Depende solo de id y tipo: antes dependía del
+  // objeto completo y se volvía a descargar con cada tecla del formulario.
+  const editingId = editingItem?.id || ''
+  const editingType = editingItem?.type === 'income' ? 'income' : 'expense'
+  const editingAuditKey = editingId ? `${editingType}:${editingId}` : ''
+  const [auditLogsState, setAuditLogsState] = useState({ key: '', logs: [] })
   useEffect(() => {
-    if (!editingItem) {
-      setEditingAuditLogs([])
-      return
-    }
+    if (!editingId) return
     let cancelled = false
-    getEntityAuditLogs(editingItem.id, editingItem.type === 'income' ? 'income' : 'expense').then(logs => {
-      if (!cancelled) setEditingAuditLogs(logs)
+    getEntityAuditLogs(editingId, editingType).then(logs => {
+      if (!cancelled) setAuditLogsState({ key: `${editingType}:${editingId}`, logs })
     })
     return () => { cancelled = true }
-  }, [editingItem])
+  }, [editingId, editingType])
+  const editingAuditLogs = auditLogsState.key === editingAuditKey ? auditLogsState.logs : []
   const createdAudit = [...editingAuditLogs].reverse().find(log => log.action === 'create')
   const updatedAudit = editingAuditLogs.find(log => log.action === 'update')
 
@@ -302,23 +301,6 @@ export default function Statements({ role }) {
     })
   }
 
-  const SortHeader = ({ field, children, className = '' }) => {
-    const isActive = sortField === field
-    const DirectionIcon = isActive ? (sortDirection === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown
-    return (
-      <th className={`py-2.5 px-4 ${className}`}>
-        <button
-          type="button"
-          onClick={() => toggleSort(field)}
-          className="inline-flex items-center gap-1.5 hover:text-white"
-          aria-label={`Sort by ${children}, ${isActive && sortDirection === 'asc' ? 'descending' : 'ascending'}`}
-        >
-          {children}
-          <DirectionIcon className={`h-3.5 w-3.5 ${isActive ? 'text-emerald-400' : 'text-slate-500'}`} />
-        </button>
-      </th>
-    )
-  }
 
   // Cálculos Financieros
   const totalIncomeUSD = incomeList.reduce((acc, curr) => acc + (Number(curr.amountUSD) || 0), 0)
@@ -335,33 +317,7 @@ export default function Statements({ role }) {
     if (!pdfTemplateRef.current) return
     setGeneratingPdf(true)
     try {
-      const canvas = await html2canvas(pdfTemplateRef.current, {
-        scale: 2,
-        backgroundColor: '#ffffff',
-        useCORS: true
-      })
-      const imgData = canvas.toDataURL('image/png')
-      const pdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' })
-      const pageWidth = pdf.internal.pageSize.getWidth()
-      const pageHeight = pdf.internal.pageSize.getHeight()
-      const imgWidth = pageWidth
-      const imgHeight = (canvas.height * imgWidth) / canvas.width
-
-      let heightLeft = imgHeight
-      let position = 0
-
-      pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight)
-      heightLeft -= pageHeight
-
-      while (heightLeft > 0) {
-        position = heightLeft - imgHeight
-        pdf.addPage()
-        pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight)
-        heightLeft -= pageHeight
-      }
-
-      const fileName = `Account_Statement_${(selectedProperty?.name || 'Property').replace(/\s+/g, '_')}_${startDate}_to_${endDate}.pdf`
-      pdf.save(fileName)
+      await exportElementToPdf(pdfTemplateRef.current, `Account_Statement_${(selectedProperty?.name || 'Property').replace(/\s+/g, '_')}_${startDate}_to_${endDate}.pdf`)
     } catch (error) {
       console.error('Error al generar el PDF:', error)
       alert('The PDF could not be generated.')
@@ -450,6 +406,26 @@ export default function Statements({ role }) {
 
       <div className="space-y-6">
 
+      {undatedMovements.length > 0 && (
+        <div role="alert" className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-200">
+          <p className="mb-2 font-bold">
+            {undatedMovements.length} movement{undatedMovements.length === 1 ? '' : 's'} without a date. They are not included in any period or balance until a date is assigned.
+          </p>
+          <ul className="space-y-1">
+            {undatedMovements.map(item => (
+              <li key={`${item.type}-${item.id}`} className="flex items-center justify-between gap-3">
+                <span>{item.type === 'income' ? 'Income' : 'Expense'}: {item.description || '—'} · $ {formatMoney(item.amountUSD)}</span>
+                {role === 'admin' && (
+                  <button type="button" onClick={() => openEditor(item, item.type)} className="shrink-0 rounded-lg border border-amber-500/40 px-2 py-1 font-semibold hover:bg-amber-500/20">
+                    Assign date
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Tarjetas Resumen */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         <div className="bg-slate-800 p-4 rounded-2xl border border-slate-700/60 shadow-md min-w-0 text-center">
@@ -458,7 +434,7 @@ export default function Statements({ role }) {
             <span className="text-[11px] font-medium uppercase tracking-wider">Opening Balance</span>
           </div>
           <div className={`text-lg font-black whitespace-nowrap ${openingBalanceUSD >= 0 ? 'text-slate-100' : 'text-rose-400'}`}>
-            {openingBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(openingBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {openingBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(openingBalanceUSD))}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">Balance before {startDate}</span>
         </div>
@@ -469,7 +445,7 @@ export default function Statements({ role }) {
             <span className="text-[11px] font-medium uppercase tracking-wider">Income for the Period</span>
           </div>
           <div className="text-lg font-black whitespace-nowrap text-emerald-400">
-            + $ {totalIncomeUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            + $ {formatMoney(totalIncomeUSD)}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">{incomeList.length} deposits recorded</span>
         </div>
@@ -480,7 +456,7 @@ export default function Statements({ role }) {
             <span className="text-[11px] font-medium uppercase tracking-wider">Expenses for the Period</span>
           </div>
           <div className="text-lg font-black whitespace-nowrap text-rose-400">
-            - $ {totalExpenseUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            - $ {formatMoney(totalExpenseUSD)}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">{expenseList.length} receipts paid</span>
         </div>
@@ -491,7 +467,7 @@ export default function Statements({ role }) {
             <span className="text-[11px] font-medium uppercase tracking-wider">Net Balance for the Period</span>
           </div>
           <div className={`text-lg font-black whitespace-nowrap ${netPeriodBalanceUSD >= 0 ? 'text-amber-400' : 'text-rose-400'}`}>
-            {netPeriodBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(netPeriodBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {netPeriodBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(netPeriodBalanceUSD))}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">Income minus expenses for the period</span>
         </div>
@@ -502,7 +478,7 @@ export default function Statements({ role }) {
             <span className="text-[11px] font-medium uppercase tracking-wider">Accumulated Balance</span>
           </div>
           <div className={`text-lg font-black whitespace-nowrap ${accumulatedBalanceUSD >= 0 ? 'text-cyan-400' : 'text-rose-400'}`}>
-            {accumulatedBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(accumulatedBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {accumulatedBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(accumulatedBalanceUSD))}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">Balance carried forward through {endDate}</span>
         </div>
@@ -526,9 +502,9 @@ export default function Statements({ role }) {
             <table className="w-full text-left text-xs text-slate-300">
               <thead className="bg-slate-900/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-700">
                 <tr>
-                  <SortHeader field="date">Date</SortHeader>
-                  <SortHeader field="description">Description</SortHeader>
-                  <SortHeader field="amount">Amount ($ USD)</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="date">Date</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="description">Description</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="amount">Amount ($ USD)</SortHeader>
                   <th className="py-2.5 px-4 text-center">Receipt</th>
                   <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
@@ -557,21 +533,7 @@ export default function Statements({ role }) {
                     <td className="py-2.5 px-4 text-right space-x-1">
                       {role === 'admin' && <>
                       <button 
-                        onClick={() => {
-                          const item = { 
-                            type: 'income', 
-                            currency: inc.currency || 'USD', 
-                            originalAmount: inc.originalAmount || inc.amountUSD || '', 
-                            propertyId: inc.propertyId || selectedPropertyId,
-                            ...inc,
-                            exchangeRate: getSavedRate(inc),
-                            receipts: getReceipts(inc)
-                          }
-                          setEditingItem(item)
-                          setOriginalEditingItem(structuredClone(item))
-                          setEditFiles([])
-                          setRemovedReceipts([])
-                        }}
+                        onClick={() => openEditor(inc, 'income')}
                         className="p-1 text-amber-400 hover:bg-slate-700 rounded transition-colors"
                         title="Edit"
                       >
@@ -612,8 +574,8 @@ export default function Statements({ role }) {
             <table className="w-full text-left text-xs text-slate-300">
               <thead className="bg-slate-900/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-700">
                 <tr>
-                  <SortHeader field="date">Date</SortHeader>
-                  <SortHeader field="description">Description</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="date">Date</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="description">Description</SortHeader>
                   <th className="py-2.5 px-4">
                     <div className="inline-flex items-center gap-1.5">
                       <button type="button" onClick={() => toggleSort('provider')} className="inline-flex items-center gap-1.5 hover:text-white">
@@ -634,7 +596,7 @@ export default function Statements({ role }) {
                       </button>
                     </div>
                   </th>
-                  <SortHeader field="amount">Amount ($ USD)</SortHeader>
+                  <SortHeader sortField={sortField} sortDirection={sortDirection} onSort={toggleSort} field="amount">Amount ($ USD)</SortHeader>
                   <th className="py-2.5 px-4 text-center">Receipt</th>
                   <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
@@ -664,22 +626,7 @@ export default function Statements({ role }) {
                     <td className="py-2.5 px-4 text-right space-x-1">
                       {role === 'admin' && <>
                       <button 
-                        onClick={() => {
-                          const item = { 
-                            type: 'expense', 
-                            currency: exp.currency || 'CRC', 
-                            originalAmount: exp.originalAmount || exp.amountCRC || '', 
-                            providerId: exp.providerId || '',
-                            propertyId: exp.propertyId || selectedPropertyId,
-                            ...exp,
-                            exchangeRate: getSavedRate(exp),
-                            receipts: getReceipts(exp)
-                          }
-                          setEditingItem(item)
-                          setOriginalEditingItem(structuredClone(item))
-                          setEditFiles([])
-                          setRemovedReceipts([])
-                        }}
+                        onClick={() => openEditor(exp, 'expense')}
                         className="p-1 text-amber-400 hover:bg-slate-700 rounded transition-colors"
                         title="Edit"
                       >
@@ -749,7 +696,7 @@ export default function Statements({ role }) {
                   <tr className="bg-slate-50 border-t-2 border-slate-200">
                     <td colSpan={2} className="py-2.5 px-4 font-bold text-slate-700 text-right">Total Income</td>
                     <td className="py-2.5 px-4 font-black text-emerald-700">
-                      + $ {totalIncomeUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      + $ {formatMoney(totalIncomeUSD)}
                     </td>
                   </tr>
                 </tfoot>
@@ -788,7 +735,7 @@ export default function Statements({ role }) {
                   <tr className="bg-slate-50 border-t-2 border-slate-200">
                     <td colSpan={3} className="py-2.5 px-4 font-bold text-slate-700 text-right">Total Expenses</td>
                     <td className="py-2.5 px-4 font-black text-rose-700">
-                      - $ {totalExpenseUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      - $ {formatMoney(totalExpenseUSD)}
                     </td>
                   </tr>
                 </tfoot>
@@ -801,7 +748,7 @@ export default function Statements({ role }) {
                   <span className="text-[10px] font-medium uppercase tracking-wider">Opening Balance</span>
                 </div>
                 <div className={`text-base font-black whitespace-nowrap ${openingBalanceUSD >= 0 ? 'text-slate-700' : 'text-rose-600'}`}>
-                  {openingBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(openingBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {openingBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(openingBalanceUSD))}
                 </div>
                 <span className="text-[10px] text-slate-500 mt-1 block">Balance before {startDate}</span>
               </div>
@@ -811,7 +758,7 @@ export default function Statements({ role }) {
                   <span className="text-[10px] font-medium uppercase tracking-wider">Income for the Period</span>
                 </div>
                 <div className="text-base font-black whitespace-nowrap text-emerald-600">
-                  + $ {totalIncomeUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  + $ {formatMoney(totalIncomeUSD)}
                 </div>
                 <span className="text-[10px] text-slate-500 mt-1 block">{incomeList.length} deposits recorded</span>
               </div>
@@ -821,7 +768,7 @@ export default function Statements({ role }) {
                   <span className="text-[10px] font-medium uppercase tracking-wider">Expenses for the Period</span>
                 </div>
                 <div className="text-base font-black whitespace-nowrap text-rose-600">
-                  - $ {totalExpenseUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  - $ {formatMoney(totalExpenseUSD)}
                 </div>
                 <span className="text-[10px] text-slate-500 mt-1 block">{expenseList.length} receipts paid</span>
               </div>
@@ -831,7 +778,7 @@ export default function Statements({ role }) {
                   <span className="text-[10px] font-medium uppercase tracking-wider">Net Balance for the Period</span>
                 </div>
                 <div className={`text-base font-black whitespace-nowrap ${netPeriodBalanceUSD >= 0 ? 'text-amber-600' : 'text-rose-600'}`}>
-                  {netPeriodBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(netPeriodBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {netPeriodBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(netPeriodBalanceUSD))}
                 </div>
                 <span className="text-[10px] text-slate-500 mt-1 block">Income minus expenses for the period</span>
               </div>
@@ -841,7 +788,7 @@ export default function Statements({ role }) {
                   <span className="text-[10px] font-medium uppercase tracking-wider">Accumulated Balance</span>
                 </div>
                 <div className={`text-base font-black whitespace-nowrap ${accumulatedBalanceUSD >= 0 ? 'text-cyan-600' : 'text-rose-600'}`}>
-                  {accumulatedBalanceUSD >= 0 ? '+' : '-'} $ {Math.abs(accumulatedBalanceUSD).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {accumulatedBalanceUSD >= 0 ? '+' : '-'} $ {formatMoney(Math.abs(accumulatedBalanceUSD))}
                 </div>
                 <span className="text-[10px] text-slate-500 mt-1 block">Balance carried forward through {endDate}</span>
               </div>
@@ -985,7 +932,7 @@ export default function Statements({ role }) {
                   </div>
                   <div className="text-right">
                     <div>Total Colones: <span className="font-bold text-emerald-400">₡ {calcEditCRC.toLocaleString('es-CR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>
-                    <div>Total Dollars: <span className="font-bold text-emerald-400">$ {calcEditUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD</span></div>
+                    <div>Total Dollars: <span className="font-bold text-emerald-400">$ {formatMoney(calcEditUSD)} USD</span></div>
                   </div>
                 </div>
               )}

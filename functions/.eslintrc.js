@@ -29,5 +29,8 @@ module.exports = {
     "quotes": ["error", "double"],
     "import/no-unresolved": 0,
     "indent": ["error", 2],
+    // Mismo ancho que el frontend; los tipos de TypeScript ya documentan las firmas
+    "max-len": ["error", {"code": 120, "ignoreUrls": true}],
+    "require-jsdoc": 0,
   },
 };

@@ -7,14 +7,15 @@
  * See a full list of supported triggers at https://firebase.google.com/docs/functions
  */
 
-import {setGlobalOptions} from "firebase-functions";
+import {logger, setGlobalOptions} from "firebase-functions";
 import {onCall, HttpsError} from "firebase-functions/v2/https";
 import {onSchedule} from "firebase-functions/v2/scheduler";
+import {onDocumentWritten} from "firebase-functions/v2/firestore";
+import {createHash} from "node:crypto";
 import {getApp, initializeApp} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
 import {getFirestore} from "firebase-admin/firestore";
 import {GoogleAuth} from "google-auth-library";
-import {logger} from "firebase-functions";
 // import {onRequest} from "firebase-functions/https";
 // import * as logger from "firebase-functions/logger";
 
@@ -179,7 +180,12 @@ async function syncLodgifyProperty(
   const imported = existingSnapshot.docs.filter((item) => item.data().source === "lodgify");
   const existingByUid = new Map(imported.map((item) => [item.data().lodgifyUid, item]));
   const incomingUids = new Set(incomingEvents.map((event) => event.uid));
-  const operations: Array<{type: "set" | "update" | "delete"; ref: FirebaseFirestore.DocumentReference; data?: Record<string, unknown>}> = [];
+  type Operation = {
+    type: "set" | "update" | "delete";
+    ref: FirebaseFirestore.DocumentReference;
+    data?: Record<string, unknown>;
+  };
+  const operations: Operation[] = [];
 
   for (const event of incomingEvents) {
     const data = {
@@ -294,7 +300,7 @@ export const adminSetUserRole = onCall(async (request) => {
   const auth = getAuth();
   const target = await auth.getUser(targetUid);
   await auth.setCustomUserClaims(targetUid, {...target.customClaims, role});
-  const db = getFirestore(getApp(), "fabriziodb");
+  const db = getFirestore(getApp(), FIRESTORE_DATABASE_ID);
   await db.collection("users").doc(targetUid).set({
     username: typeof username === "string" ? username : (target.displayName || target.email?.split("@")[0] || ""),
     role,
@@ -307,37 +313,114 @@ export const adminDeleteUser = onCall(async (request) => {
     throw new HttpsError("permission-denied", "Solo un administrador puede eliminar usuarios.");
   }
   const targetUid = request.data?.targetUid;
-  if (typeof targetUid !== "string" || !targetUid || targetUid === INITIAL_ADMIN_UID || targetUid === request.auth?.uid) {
+  const isProtected = targetUid === INITIAL_ADMIN_UID || targetUid === request.auth?.uid;
+  if (typeof targetUid !== "string" || !targetUid || isProtected) {
     throw new HttpsError("invalid-argument", "No se puede eliminar este usuario.");
   }
-  const db = getFirestore(getApp(), "fabriziodb");
+  const db = getFirestore(getApp(), FIRESTORE_DATABASE_ID);
   await db.collection("users").doc(targetUid).delete();
   await getAuth().deleteUser(targetUid);
   return {success: true};
 });
 
+// Límite de intentos fallidos por IP, para que los códigos no se puedan adivinar probando
+const SIGN_IN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_FAILED_SIGN_INS = 10;
+
+function getClientKey(rawRequest: {ip?: string; headers: Record<string, string | string[] | undefined>}) {
+  const forwarded = rawRequest.headers["x-forwarded-for"];
+  const ip = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0].trim() || rawRequest.ip || "unknown";
+  // Se guarda un hash, no la IP
+  return createHash("sha256").update(ip).digest("hex");
+}
+
+async function assertNotRateLimited(ref: FirebaseFirestore.DocumentReference) {
+  const snap = await ref.get();
+  const data = snap.data();
+  if (data && Date.now() - data.windowStart < SIGN_IN_WINDOW_MS && data.failures >= MAX_FAILED_SIGN_INS) {
+    throw new HttpsError("resource-exhausted", "Demasiados intentos. Espera 15 minutos.");
+  }
+}
+
+async function recordFailedSignIn(db: FirebaseFirestore.Firestore, ref: FirebaseFirestore.DocumentReference) {
+  await db.runTransaction(async (transaction) => {
+    const data = (await transaction.get(ref)).data();
+    const windowExpired = !data || Date.now() - data.windowStart >= SIGN_IN_WINDOW_MS;
+    transaction.set(ref, {
+      windowStart: windowExpired ? Date.now() : data.windowStart,
+      failures: windowExpired ? 1 : data.failures + 1,
+    });
+  });
+}
+
 export const ownerSignIn = onCall(async (request) => {
   const code = typeof request.data?.accessCode === "string" ? request.data.accessCode.trim().toUpperCase() : "";
   if (!code) throw new HttpsError("invalid-argument", "Falta el código de acceso.");
-  const db = getFirestore(getApp(), "fabriziodb");
+  const db = getFirestore(getApp(), FIRESTORE_DATABASE_ID);
+  const attemptsRef = db.collection("ownerSignInAttempts").doc(getClientKey(request.rawRequest));
+  await assertNotRateLimited(attemptsRef);
+
   const propertyQuery = await db.collection("properties").where("accessCode", "==", code).limit(1).get();
   if (!propertyQuery.empty) {
     const propertyId = propertyQuery.docs[0].id;
     const token = await getAuth().createCustomToken(`owner_${propertyId}`, {role: "owner", propertyId});
+    await attemptsRef.delete();
     return {token, propertyId};
   }
   const accountQuery = await db.collection("sharedAccounts").where("accessCode", "==", code).limit(1).get();
-  if (accountQuery.empty) throw new HttpsError("permission-denied", "Código inválido.");
+  if (accountQuery.empty) {
+    await recordFailedSignIn(db, attemptsRef);
+    throw new HttpsError("permission-denied", "Código inválido.");
+  }
   const accountId = accountQuery.docs[0].id;
   const token = await getAuth().createCustomToken(`owner_account_${accountId}`, {role: "owner", accountId});
+  await attemptsRef.delete();
   return {token, accountId};
+});
+
+// Cuando cambia o se borra el código de una casa o cuenta compartida, se cierran las
+// sesiones abiertas con el código anterior (el acceso termina en menos de una hora,
+// cuando vence el token actual).
+async function revokeOwnerSessions(uid: string) {
+  try {
+    await getAuth().revokeRefreshTokens(uid);
+    logger.info("Sesiones de propietario revocadas", {uid});
+  } catch (error) {
+    if ((error as {code?: string}).code !== "auth/user-not-found") throw error;
+  }
+}
+
+type DocumentChange = {
+  data?: {before: FirebaseFirestore.DocumentSnapshot; after: FirebaseFirestore.DocumentSnapshot};
+};
+
+function accessCodeChanged(event: DocumentChange) {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  return Boolean(before?.accessCode) && before?.accessCode !== after?.accessCode;
+}
+
+export const revokeOwnerOnPropertyCodeChange = onDocumentWritten({
+  document: "properties/{propertyId}",
+  database: FIRESTORE_DATABASE_ID,
+  region: "us-central1",
+}, async (event) => {
+  if (accessCodeChanged(event)) await revokeOwnerSessions(`owner_${event.params.propertyId}`);
+});
+
+export const revokeOwnerOnAccountCodeChange = onDocumentWritten({
+  document: "sharedAccounts/{accountId}",
+  database: FIRESTORE_DATABASE_ID,
+  region: "us-central1",
+}, async (event) => {
+  if (accessCodeChanged(event)) await revokeOwnerSessions(`owner_account_${event.params.accountId}`);
 });
 
 export const migrateCalendarData = onCall(async (request) => {
   if (request.auth?.uid !== INITIAL_ADMIN_UID) {
     throw new HttpsError("permission-denied", "Solo el administrador principal puede migrar los datos.");
   }
-  const db = getFirestore(getApp(), "fabriziodb");
+  const db = getFirestore(getApp(), FIRESTORE_DATABASE_ID);
   const [properties, clients, providers, users] = await Promise.all([
     db.collection("properties").get(),
     db.collection("clients").get(),

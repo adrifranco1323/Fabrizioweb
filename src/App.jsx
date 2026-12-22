@@ -1,21 +1,27 @@
-import { useState, useEffect } from 'react'
+import { Suspense, useState, useEffect } from 'react'
 import { onAuthStateChanged, signOut } from 'firebase/auth'
 import { doc, getDoc, setDoc } from 'firebase/firestore'
 import { auth, db } from './firebase/config'
 import { emailToUsername } from './utils/username'
 import Login from './pages/Login'
-import PropertiesList from './components/PropertiesList'
-import ContractsInfo from './components/ContractsInfo'
-import ExpenseForm from './components/ExpenseForm'
-import Statements from './components/Statements'
-import ProvidersList from './components/ProvidersList'
-import ClientsList from './components/ClientsList'
-import UsersList from './components/UsersList'
-import CalendarView from './components/CalendarView'
-import OwnerApp from './components/OwnerApp'
-import ClientProfile from './components/ClientProfile'
-import SharedAccounts from './components/SharedAccounts'
-import AuditLog from './components/AuditLog'
+import TabErrorBoundary from './components/TabErrorBoundary'
+import { lazyWithReload } from './utils/lazyWithReload'
+
+// Cada pestaña se descarga solo cuando se abre, para que la carga inicial sea liviana
+const PropertiesList = lazyWithReload(() => import('./components/PropertiesList'))
+const ContractsInfo = lazyWithReload(() => import('./components/ContractsInfo'))
+const ExpenseForm = lazyWithReload(() => import('./components/ExpenseForm'))
+const Statements = lazyWithReload(() => import('./components/Statements'))
+const ProvidersList = lazyWithReload(() => import('./components/ProvidersList'))
+const ClientsList = lazyWithReload(() => import('./components/ClientsList'))
+const UsersList = lazyWithReload(() => import('./components/UsersList'))
+const CalendarView = lazyWithReload(() => import('./components/CalendarView'))
+const OwnerApp = lazyWithReload(() => import('./components/OwnerApp'))
+const ClientProfile = lazyWithReload(() => import('./components/ClientProfile'))
+const SharedAccounts = lazyWithReload(() => import('./components/SharedAccounts'))
+const AuditLog = lazyWithReload(() => import('./components/AuditLog'))
+
+const tabFallback = <div className="p-10 text-center text-sm text-slate-400">Cargando...</div>
 import { Home, Receipt, PieChart, Users, FileText, Contact, Menu, X, LogOut, UserCog, CalendarDays, Layers, History } from 'lucide-react'
 
 const NAV_ITEMS = [
@@ -102,7 +108,7 @@ export default function App() {
 
   useEffect(() => {
     // Evita que el scroll cambie el valor de un input numérico enfocado
-    const blurNumberInputOnWheel = (e) => {
+    const blurNumberInputOnWheel = () => {
       if (document.activeElement?.type === 'number') {
         document.activeElement.blur()
       }
@@ -239,15 +245,19 @@ export default function App() {
     const ownerPropertyId = localStorage.getItem('ownerPropertyId')
     const ownerAccountId = localStorage.getItem('ownerAccountId')
     return (
-      <OwnerApp
-        propertyId={ownerPropertyId}
-        accountId={ownerAccountId}
-        onLogout={() => {
-          localStorage.removeItem('ownerPropertyId')
-          localStorage.removeItem('ownerAccountId')
-          signOut(auth)
-        }}
-      />
+      <TabErrorBoundary>
+        <Suspense fallback={tabFallback}>
+          <OwnerApp
+            propertyId={ownerPropertyId}
+            accountId={ownerAccountId}
+            onLogout={() => {
+              localStorage.removeItem('ownerPropertyId')
+              localStorage.removeItem('ownerAccountId')
+              signOut(auth)
+            }}
+          />
+        </Suspense>
+      </TabErrorBoundary>
     )
   }
 
@@ -345,17 +355,21 @@ export default function App() {
           </button>
         </div>
         <div className="mx-auto max-w-5xl">
-          {safeActiveTab === 'statements' && <Statements role={role} />}
-          {safeActiveTab === 'expenses' && <ExpenseForm role={role} />}
-          {safeActiveTab === 'properties' && <PropertiesList />}
-          {safeActiveTab === 'clients' && <ClientsList />}
-          {safeActiveTab === 'sharedAccounts' && <SharedAccounts />}
-          {safeActiveTab === 'contracts' && <ContractsInfo />}
-          {safeActiveTab === 'providers' && <ProvidersList role={role} />}
-          {safeActiveTab === 'calendar' && <CalendarView role={role} />}
-          {safeActiveTab === 'clientProfile' && <ClientProfile role={role} />}
-          {safeActiveTab === 'users' && <UsersList />}
-          {safeActiveTab === 'auditLog' && <AuditLog />}
+          <TabErrorBoundary key={safeActiveTab}>
+            <Suspense fallback={tabFallback}>
+              {safeActiveTab === 'statements' && <Statements role={role} />}
+              {safeActiveTab === 'expenses' && <ExpenseForm role={role} />}
+              {safeActiveTab === 'properties' && <PropertiesList />}
+              {safeActiveTab === 'clients' && <ClientsList />}
+              {safeActiveTab === 'sharedAccounts' && <SharedAccounts />}
+              {safeActiveTab === 'contracts' && <ContractsInfo />}
+              {safeActiveTab === 'providers' && <ProvidersList role={role} />}
+              {safeActiveTab === 'calendar' && <CalendarView role={role} />}
+              {safeActiveTab === 'clientProfile' && <ClientProfile role={role} />}
+              {safeActiveTab === 'users' && <UsersList />}
+              {safeActiveTab === 'auditLog' && <AuditLog />}
+            </Suspense>
+          </TabErrorBoundary>
         </div>
       </main>
     </div>

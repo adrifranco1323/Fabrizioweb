@@ -157,7 +157,7 @@ export default function Login({ onLoginSuccess }) {
                     required
                     value={ownerCode}
                     onChange={(e) => setOwnerCode(e.target.value.toUpperCase())}
-                    placeholder="e.g. AB12CD"
+                    placeholder="e.g. AB12CD34"
                     className="w-full rounded-xl border border-slate-700 bg-slate-900/50 py-2.5 pl-10 pr-4 text-white placeholder-slate-500 font-mono tracking-widest focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                   />
                 </div>

@@ -1,21 +1,26 @@
 import { useState, useEffect } from 'react'
 import { db, secondaryAuth, functions } from '../firebase/config'
-import { collection, getDocs, doc, query, orderBy } from 'firebase/firestore'
+import { collection, getDocs, query, orderBy } from 'firebase/firestore'
 import { createUserWithEmailAndPassword, signOut } from 'firebase/auth'
 import { httpsCallable } from 'firebase/functions'
 import { usernameToEmail } from '../utils/username'
 import { UserCog, Plus, Edit2, Trash2, X, ShieldCheck, KeyRound } from 'lucide-react'
 
-export const ROLE_LABELS = {
+const ROLE_LABELS = {
   admin: 'Administrador',
   assistant: 'Asistente',
   maid: 'Maid',
 }
 
-export const ROLE_DESCRIPTIONS = {
+const ROLE_DESCRIPTIONS = {
   admin: 'Acceso total a todos los módulos',
   assistant: 'Estados de cuenta, movimientos, proveedores y calendario',
   maid: 'Solo el módulo de Calendario',
+}
+
+async function loadUsers() {
+  const snap = await getDocs(query(collection(db, 'users'), orderBy('username', 'asc')))
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }))
 }
 
 export default function UsersList() {
@@ -36,20 +41,18 @@ export default function UsersList() {
   const [passwordSaving, setPasswordSaving] = useState(false)
   const [passwordSuccess, setPasswordSuccess] = useState(false)
 
-  const fetchUsers = async () => {
-    setLoading(true)
-    try {
-      const q = query(collection(db, 'users'), orderBy('username', 'asc'))
-      const snap = await getDocs(q)
-      setUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })))
-    } catch (err) {
-      console.error('Error al cargar usuarios:', err)
-    } finally {
-      setLoading(false)
-    }
-  }
+  const fetchUsers = () => loadUsers()
+    .then(setUsers)
+    .catch(error => console.error('Error al cargar usuarios:', error))
 
-  useEffect(() => { fetchUsers() }, [])
+  useEffect(() => {
+    let cancelled = false
+    loadUsers()
+      .then(list => { if (!cancelled) setUsers(list) })
+      .catch(error => console.error('Error al cargar usuarios:', error))
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [])
 
   const handleOpenCreate = () => {
     setEditingId(null)

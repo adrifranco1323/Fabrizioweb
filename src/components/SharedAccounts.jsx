@@ -1,20 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import SharedAccountPdfTemplate, { exportElementToPdf } from './SharedAccountPdf'
+import SharedAccountPdfTemplate from './SharedAccountPdf'
+import { exportElementToPdf } from '../utils/pdf'
 import { db } from '../firebase/config'
 import {
   collection, getDocs, query, where, addDoc, updateDoc, deleteDoc, doc, writeBatch, serverTimestamp,
 } from 'firebase/firestore'
 import DateRangePicker from './DateRangePicker'
 import { getCostaRicaDate, getCostaRicaMonthStart } from '../utils/formValues'
-import {
-  validateAccount, buildIncome, computeAccountStatement, generateAccessCode,
-} from '../utils/sharedAccounts'
+import { validateAccount, buildIncome, computeAccountStatement } from '../utils/sharedAccounts'
+import { generateAccessCode } from '../utils/accessCode'
 import {
   ArrowDownLeft, ArrowUpRight, Check, Copy, Home, KeyRound, Layers, Pencil, Plus, Printer, RefreshCw, Trash2, Wallet, X,
 } from 'lucide-react'
+import { formatMoney } from '../utils/formatMoney'
 
-const money = value => Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const signed = value => `${value >= 0 ? '+' : '-'} $ ${money(Math.abs(value))}`
+const signed = value => `${value >= 0 ? '+' : '-'} $ ${formatMoney(Math.abs(value))}`
+
+const byName = (a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' })
+
+async function fetchAccountsData() {
+  const [accountSnap, propertySnap, directorySnap] = await Promise.all([
+    getDocs(collection(db, 'sharedAccounts')),
+    getDocs(collection(db, 'properties')),
+    getDocs(collection(db, 'propertyStatementDirectory')),
+  ])
+  return {
+    accounts: accountSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort(byName),
+    properties: directorySnap.docs.map(d => ({ id: d.id, ...d.data() })).sort(byName),
+    propertyCodes: propertySnap.docs.map(d => d.data().accessCode).filter(Boolean),
+  }
+}
+
+async function fetchAccountIncomes(accountId) {
+  const snap = await getDocs(query(collection(db, 'sharedAccountIncomes'), where('accountId', '==', accountId)))
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }))
+}
 
 export default function SharedAccounts() {
   const [accounts, setAccounts] = useState([])
@@ -40,30 +60,30 @@ export default function SharedAccounts() {
   const [incomeForm, setIncomeForm] = useState({ description: '', date: getCostaRicaDate(), currency: 'USD', amount: '', exchangeRate: '500' })
   const [incomeError, setIncomeError] = useState('')
 
-  const loadAccounts = useCallback(async () => {
-    try {
-      const [accountSnap, propertySnap, directorySnap] = await Promise.all([
-        getDocs(collection(db, 'sharedAccounts')),
-        getDocs(collection(db, 'properties')),
-        getDocs(collection(db, 'propertyStatementDirectory')),
-      ])
-      const accountList = accountSnap.docs.map(d => ({ id: d.id, ...d.data() }))
-      accountList.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' }))
-      const directory = directorySnap.docs.map(d => ({ id: d.id, ...d.data() }))
-      directory.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' }))
-      setAccounts(accountList)
-      setProperties(directory)
-      setPropertyCodes(propertySnap.docs.map(d => d.data().accessCode).filter(Boolean))
-      setLoadError('')
-    } catch (error) {
-      console.error('Error al cargar cuentas compartidas:', error)
-      setLoadError('No se pudieron cargar las cuentas compartidas.')
-    } finally {
-      setLoading(false)
-    }
+  const applyAccountsData = useCallback(data => {
+    setAccounts(data.accounts)
+    setProperties(data.properties)
+    setPropertyCodes(data.propertyCodes)
+    setLoadError('')
+  }, [])
+  const reportAccountsError = useCallback(error => {
+    console.error('Error al cargar cuentas compartidas:', error)
+    setLoadError('No se pudieron cargar las cuentas compartidas.')
   }, [])
 
-  useEffect(() => { loadAccounts() }, [loadAccounts])
+  const loadAccounts = useCallback(
+    () => fetchAccountsData().then(applyAccountsData).catch(reportAccountsError),
+    [applyAccountsData, reportAccountsError],
+  )
+
+  useEffect(() => {
+    let cancelled = false
+    fetchAccountsData()
+      .then(data => { if (!cancelled) applyAccountsData(data) })
+      .catch(error => { if (!cancelled) reportAccountsError(error) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [applyAccountsData, reportAccountsError])
 
   useEffect(() => {
     fetch('https://api.hacienda.go.cr/indicadores/tc/dolar')
@@ -79,18 +99,23 @@ export default function SharedAccounts() {
   const propertyName = id => properties.find(p => p.id === id)?.name || 'Casa eliminada'
   const accountKey = selectedAccount?.propertyIds?.join('|') || ''
 
-  const loadAccountIncomes = useCallback(async accountId => {
-    if (!accountId) return
-    try {
-      const snap = await getDocs(query(collection(db, 'sharedAccountIncomes'), where('accountId', '==', accountId)))
-      setIncomes(snap.docs.map(d => ({ id: d.id, ...d.data() })))
-    } catch (error) {
-      console.error('Error al cargar ingresos de la cuenta:', error)
-      setLoadError('No se pudieron cargar los ingresos de la cuenta.')
-    }
+  const reportIncomesError = useCallback(error => {
+    console.error('Error al cargar ingresos de la cuenta:', error)
+    setLoadError('No se pudieron cargar los ingresos de la cuenta.')
   }, [])
+  const loadAccountIncomes = useCallback(
+    accountId => (accountId ? fetchAccountIncomes(accountId).then(setIncomes).catch(reportIncomesError) : Promise.resolve()),
+    [reportIncomesError],
+  )
 
-  useEffect(() => { loadAccountIncomes(selectedAccountId) }, [selectedAccountId, loadAccountIncomes])
+  useEffect(() => {
+    if (!selectedAccountId) return
+    let cancelled = false
+    fetchAccountIncomes(selectedAccountId)
+      .then(list => { if (!cancelled) setIncomes(list) })
+      .catch(error => { if (!cancelled) reportIncomesError(error) })
+    return () => { cancelled = true }
+  }, [selectedAccountId, reportIncomesError])
 
   useEffect(() => {
     if (!accountKey) return
@@ -400,7 +425,7 @@ export default function SharedAccounts() {
                     <td className="p-3 text-slate-300">{income.date || '—'}</td>
                     <td className="p-3 text-slate-300">{income.accountId ? 'CP' : propertyName(income.propertyId)}</td>
                     <td className="p-3 text-white">{income.description}</td>
-                    <td className="p-3 text-right font-semibold text-emerald-300">+ $ {money(income.amountUSD)}</td>
+                    <td className="p-3 text-right font-semibold text-emerald-300">+ $ {formatMoney(income.amountUSD)}</td>
                     <td className="p-3 text-right">
                       {income.accountId && (
                         <button onClick={() => handleDeleteIncome(income.id)} aria-label="Eliminar ingreso" className="text-red-400 hover:text-red-300"><Trash2 className="h-4 w-4" /></button>
@@ -423,7 +448,7 @@ export default function SharedAccounts() {
               <div key={group.propertyId} className="border-b border-slate-700 last:border-b-0">
                 <div className="flex items-center justify-between bg-slate-900/50 px-4 py-2.5">
                   <span className="flex items-center gap-2 text-xs font-bold text-white"><Home className="h-3.5 w-3.5 text-amber-300" /> {propertyName(group.propertyId)}</span>
-                  <span className="text-xs font-bold text-amber-300">- $ {money(group.totalUSD)}</span>
+                  <span className="text-xs font-bold text-amber-300">- $ {formatMoney(group.totalUSD)}</span>
                 </div>
                 <table className="w-full border-collapse text-left text-xs">
                   <tbody className="divide-y divide-slate-700/60">
@@ -431,7 +456,7 @@ export default function SharedAccounts() {
                       <tr key={expense.id}>
                         <td className="w-28 px-4 py-2 text-slate-400">{expense.date || '—'}</td>
                         <td className="px-4 py-2 text-slate-200">{expense.description || 'Gasto'}</td>
-                        <td className="px-4 py-2 text-right text-amber-300">- $ {money(expense.amountUSD)}</td>
+                        <td className="px-4 py-2 text-right text-amber-300">- $ {formatMoney(expense.amountUSD)}</td>
                       </tr>
                     ))}
                     {group.items.length === 0 && <tr><td className="px-4 py-3 text-slate-500">Sin gastos en este periodo.</td></tr>}

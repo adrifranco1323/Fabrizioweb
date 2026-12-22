@@ -1,28 +1,7 @@
 import { forwardRef } from 'react'
-import jsPDF from 'jspdf'
-import html2canvas from 'html2canvas-pro'
+import { formatMoney } from '../utils/formatMoney'
 
-const money = value => Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const signed = value => `${value >= 0 ? '+' : '-'} $ ${money(Math.abs(value))}`
-
-export async function exportElementToPdf(element, fileName) {
-  const canvas = await html2canvas(element, { scale: 2, backgroundColor: '#ffffff', useCORS: true })
-  const imgData = canvas.toDataURL('image/png')
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' })
-  const pageWidth = pdf.internal.pageSize.getWidth()
-  const pageHeight = pdf.internal.pageSize.getHeight()
-  const imgHeight = (canvas.height * pageWidth) / canvas.width
-
-  let heightLeft = imgHeight
-  pdf.addImage(imgData, 'PNG', 0, 0, pageWidth, imgHeight)
-  heightLeft -= pageHeight
-  while (heightLeft > 0) {
-    pdf.addPage()
-    pdf.addImage(imgData, 'PNG', 0, heightLeft - imgHeight, pageWidth, imgHeight)
-    heightLeft -= pageHeight
-  }
-  pdf.save(fileName)
-}
+const signed = value => `${value >= 0 ? '+' : '-'} $ ${formatMoney(Math.abs(value))}`
 
 // Plantilla blanca oculta, usada solo para generar el PDF de una cuenta compartida
 const SharedAccountPdfTemplate = forwardRef(function SharedAccountPdfTemplate(
@@ -65,7 +44,7 @@ const SharedAccountPdfTemplate = forwardRef(function SharedAccountPdfTemplate(
                     <td className="py-2.5 px-4 whitespace-nowrap text-slate-500">{income.date || 'N/A'}</td>
                     <td className="py-2.5 px-4 text-slate-600">{income.accountId ? 'Shared account' : nameOf(income.propertyId)}</td>
                     <td className="py-2.5 px-4 font-semibold text-slate-900">{income.description}</td>
-                    <td className="py-2.5 px-4 font-bold text-emerald-700">+ $ {money(income.amountUSD)}</td>
+                    <td className="py-2.5 px-4 font-bold text-emerald-700">+ $ {formatMoney(income.amountUSD)}</td>
                   </tr>
                 ))}
                 {statement.periodIncomes.length === 0 && (
@@ -75,7 +54,7 @@ const SharedAccountPdfTemplate = forwardRef(function SharedAccountPdfTemplate(
               <tfoot>
                 <tr className="bg-slate-50 border-t-2 border-slate-200">
                   <td colSpan={3} className="py-2.5 px-4 font-bold text-slate-700 text-right">Total Income</td>
-                  <td className="py-2.5 px-4 font-black text-emerald-700">+ $ {money(statement.totalIncomeUSD)}</td>
+                  <td className="py-2.5 px-4 font-black text-emerald-700">+ $ {formatMoney(statement.totalIncomeUSD)}</td>
                 </tr>
               </tfoot>
             </table>
@@ -93,14 +72,14 @@ const SharedAccountPdfTemplate = forwardRef(function SharedAccountPdfTemplate(
                 <tbody key={group.propertyId} className="divide-y divide-slate-200">
                   <tr className="bg-slate-50">
                     <td colSpan={3} className="py-2 px-4 font-bold text-slate-800">{nameOf(group.propertyId)}</td>
-                    <td className="py-2 px-4 font-bold text-rose-700">- $ {money(group.totalUSD)}</td>
+                    <td className="py-2 px-4 font-bold text-rose-700">- $ {formatMoney(group.totalUSD)}</td>
                   </tr>
                   {group.items.map(expense => (
                     <tr key={expense.id}>
                       <td className="py-2.5 px-4 whitespace-nowrap text-slate-500">{expense.date || 'N/A'}</td>
                       <td className="py-2.5 px-4 font-semibold text-slate-900">{expense.description}</td>
                       <td className="py-2.5 px-4 text-slate-600">{providerName(expense.providerId)}</td>
-                      <td className="py-2.5 px-4 font-bold text-rose-700">- $ {money(expense.amountUSD)}</td>
+                      <td className="py-2.5 px-4 font-bold text-rose-700">- $ {formatMoney(expense.amountUSD)}</td>
                     </tr>
                   ))}
                   {group.items.length === 0 && (
@@ -111,7 +90,7 @@ const SharedAccountPdfTemplate = forwardRef(function SharedAccountPdfTemplate(
               <tfoot>
                 <tr className="bg-slate-50 border-t-2 border-slate-200">
                   <td colSpan={3} className="py-2.5 px-4 font-bold text-slate-700 text-right">Total Expenses</td>
-                  <td className="py-2.5 px-4 font-black text-rose-700">- $ {money(statement.totalExpenseUSD)}</td>
+                  <td className="py-2.5 px-4 font-black text-rose-700">- $ {formatMoney(statement.totalExpenseUSD)}</td>
                 </tr>
               </tfoot>
             </table>

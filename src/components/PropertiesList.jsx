@@ -1,18 +1,21 @@
 import { useState, useEffect } from 'react'
 import { db } from '../firebase/config'
 import { collection, getDocs, addDoc, updateDoc, doc, query, orderBy, serverTimestamp, where, writeBatch, deleteField } from 'firebase/firestore'
-import { Home, Plus, Edit2, Trash2, X, UserPlus, KeyRound, RefreshCw, Copy, Search } from 'lucide-react'
+import { Plus, Edit2, Trash2, X, UserPlus, KeyRound, RefreshCw, Copy, Search } from 'lucide-react'
 import { normalizeComparable } from '../utils/formValues'
 import { getAuditChanges, recordAudit } from '../utils/auditLog'
+import { generateAccessCode } from '../utils/accessCode'
 
-const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // sin 0/O/1/I para evitar confusiones
 
-function generateAccessCode() {
-  let code = ''
-  for (let i = 0; i < 6; i++) {
-    code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]
+async function loadPropertiesAndClients() {
+  const [propSnap, clientSnap] = await Promise.all([
+    getDocs(query(collection(db, 'properties'), orderBy('name', 'asc'))),
+    getDocs(query(collection(db, 'clients'), orderBy('firstName', 'asc'))),
+  ])
+  return {
+    properties: propSnap.docs.map(d => ({ id: d.id, ...d.data() })),
+    clients: clientSnap.docs.map(d => ({ id: d.id, ...d.data() })),
   }
-  return code
 }
 
 export default function PropertiesList() {
@@ -43,21 +46,25 @@ export default function PropertiesList() {
   const [billingEmail, setBillingEmail] = useState('')
   const [searchTerm, setSearchTerm] = useState('')
 
-  const fetchData = async () => {
-    try {
-      const propQuery = query(collection(db, 'properties'), orderBy('name', 'asc'))
-      const propSnap = await getDocs(propQuery)
-      setProperties(propSnap.docs.map(d => ({ id: d.id, ...d.data() })))
-
-      const clientQuery = query(collection(db, 'clients'), orderBy('firstName', 'asc'))
-      const clientSnap = await getDocs(clientQuery)
-      setClients(clientSnap.docs.map(d => ({ id: d.id, ...d.data() })))
-    } catch (error) {
-      console.error("Error al cargar datos:", error)
-    }
+  const applyData = data => {
+    setProperties(data.properties)
+    setClients(data.clients)
   }
+  const fetchData = () => loadPropertiesAndClients()
+    .then(applyData)
+    .catch(error => console.error('Error al cargar datos:', error))
 
-  useEffect(() => { fetchData() }, [])
+  useEffect(() => {
+    let cancelled = false
+    loadPropertiesAndClients()
+      .then(data => {
+        if (cancelled) return
+        setProperties(data.properties)
+        setClients(data.clients)
+      })
+      .catch(error => console.error('Error al cargar datos:', error))
+    return () => { cancelled = true }
+  }, [])
 
   const resetForm = () => {
     setName('')
